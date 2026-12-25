@@ -1,0 +1,14 @@
+[package]
+name = "brunt-http"
+description = "Shared HTTP/1.1 & HTTP/2 client with per-phase request timing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+brunt-plan.workspace = true
+
+[lints]
+workspace = true

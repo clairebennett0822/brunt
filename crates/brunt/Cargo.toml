@@ -1,0 +1,20 @@
+[package]
+name = "brunt"
+description = "Terminal API debugger and load tester for Bruno (OpenCollection YAML) collections"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+brunt-collection.workspace = true
+brunt-engine.workspace = true
+brunt-http.workspace = true
+brunt-plan.workspace = true
+brunt-report.workspace = true
+brunt-stats.workspace = true
+brunt-tui.workspace = true
+
+[lints]
+workspace = true

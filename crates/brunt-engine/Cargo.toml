@@ -1,0 +1,16 @@
+[package]
+name = "brunt-engine"
+description = "Fixed-concurrency and fixed-rate load scheduler with coordinated omission correction"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+brunt-http.workspace = true
+brunt-plan.workspace = true
+brunt-stats.workspace = true
+
+[lints]
+workspace = true

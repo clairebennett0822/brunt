@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/brunt",
+    "crates/brunt-collection",
+    "crates/brunt-plan",
+    "crates/brunt-http",
+    "crates/brunt-engine",
+    "crates/brunt-stats",
+    "crates/brunt-report",
+    "crates/brunt-tui",
+]
+
+[workspace.package]
+version = "0.1.0-dev"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/clairebennett0822/brunt"
+homepage = "https://github.com/clairebennett0822/brunt"
+keywords = ["http", "load-testing", "benchmark", "bruno", "cli"]
+categories = ["command-line-utilities", "development-tools::testing", "network-programming"]
+
+[workspace.dependencies]
+brunt-collection = { path = "crates/brunt-collection" }
+brunt-plan = { path = "crates/brunt-plan" }
+brunt-http = { path = "crates/brunt-http" }
+brunt-engine = { path = "crates/brunt-engine" }
+brunt-stats = { path = "crates/brunt-stats" }
+brunt-report = { path = "crates/brunt-report" }
+brunt-tui = { path = "crates/brunt-tui" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

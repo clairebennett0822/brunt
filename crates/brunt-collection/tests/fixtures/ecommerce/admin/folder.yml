@@ -1,0 +1,11 @@
+info:
+  name: Admin
+  type: folder
+  seq: 3
+
+request:
+  auth:
+    type: oauth2
+    flow: client_credentials
+    credentials:
+      placement: basic_auth_header

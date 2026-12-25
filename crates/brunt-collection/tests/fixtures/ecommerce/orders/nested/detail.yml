@@ -1,0 +1,9 @@
+info:
+  name: Order Detail
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{baseUrl}}/orders/{{orderId}}"
+  auth: inherit

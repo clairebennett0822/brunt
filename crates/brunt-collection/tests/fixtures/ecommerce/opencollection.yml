@@ -1,0 +1,28 @@
+opencollection: 1.0.0
+
+info:
+  name: E-Commerce API
+  version: "1.2.0"
+
+request:
+  auth:
+    type: bearer
+    token: "{{token}}"
+  headers:
+    - name: X-Client
+      value: brunt-suite
+    - name: X-Override-Me
+      value: from-collection
+  variables:
+    - name: baseUrl
+      value: https://api.example.com
+    - name: apiVersion
+      value: 2
+
+bundled: false
+extensions:
+  bruno:
+    ignore:
+      - node_modules
+      - .git
+      - ignored-dir

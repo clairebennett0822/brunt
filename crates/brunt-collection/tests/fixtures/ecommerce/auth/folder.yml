@@ -1,0 +1,16 @@
+info:
+  name: Auth
+  type: folder
+  seq: 1
+
+request:
+  auth:
+    type: basic
+    username: "{{user}}"
+    password: "{{password}}"
+  headers:
+    - name: X-Override-Me
+      value: from-auth-folder
+  variables:
+    - name: realm
+      value: customers

@@ -1,0 +1,8 @@
+info:
+  name: Health GraphQL
+  type: graphql
+  seq: 99
+
+graphql:
+  method: POST
+  url: "{{baseUrl}}/graphql"

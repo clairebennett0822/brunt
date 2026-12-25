@@ -1,0 +1,8 @@
+info:
+  name: Public Health
+  type: http
+  seq: 4
+
+http:
+  method: GET
+  url: "{{baseUrl}}/health"

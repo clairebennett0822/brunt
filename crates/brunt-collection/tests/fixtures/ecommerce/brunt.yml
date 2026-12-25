@@ -1,0 +1,18 @@
+allow_hosts:
+  - staging.example.com
+
+scenarios:
+  checkout:
+    env: staging
+    setup:
+      - auth/login.yml
+    steps:
+      - orders/list.yml
+      - orders/create.yml
+    load:
+      vus: 20
+      duration: 1m
+      warmup: 5s
+    fail_if:
+      - "p99 > 300ms"
+      - "error_rate > 1%"

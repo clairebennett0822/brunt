@@ -1,0 +1,46 @@
+info:
+  name: Login
+  type: http
+  seq: 1
+  tags:
+    - auth
+    - smoke
+
+http:
+  method: POST
+  url: "{{baseUrl}}/v{{apiVersion}}/login"
+  headers:
+    - name: Content-Type
+      value: application/json
+    - name: X-Override-Me
+      value: from-login-request
+    - name: X-Disabled
+      value: skipped
+      disabled: true
+  body:
+    type: json
+    data: '{"user": "{{user}}", "password": "{{password}}"}'
+  auth: inherit
+  experimentalFlag: true
+
+runtime:
+  actions:
+    - type: set-variable
+      phase: after-response
+      selector:
+        expression: res.body.token
+        method: jsonq
+      variable:
+        name: token
+        scope: runtime
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: 200
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false

@@ -3,7 +3,6 @@
 
 use std::time::Duration;
 
-use brunt_http::is_runnable;
 use brunt_plan::ExecutionPlan;
 use brunt_stats::SummaryCounts;
 
@@ -22,7 +21,7 @@ pub struct LoadConfig {
     pub warmup: Duration,
 }
 
-/// Placeholder readiness check tying `brunt-plan`, `brunt-http`, and `brunt-stats`.
+/// Placeholder readiness check: a plan can start once it has at least one step.
 pub fn can_start(plan: &ExecutionPlan) -> Option<SummaryCounts> {
-    is_runnable(plan).then(SummaryCounts::default)
+    (!plan.steps.is_empty()).then(SummaryCounts::default)
 }

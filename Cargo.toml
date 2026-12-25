@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "crates/brunt",
     "crates/brunt-collection",
@@ -29,6 +29,21 @@ brunt-engine = { path = "crates/brunt-engine" }
 brunt-stats = { path = "crates/brunt-stats" }
 brunt-report = { path = "crates/brunt-report" }
 brunt-tui = { path = "crates/brunt-tui" }
+
+bytes = "1"
+cookie_store = { version = "0.22", default-features = false }
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "http2"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+rustls-native-certs = "0.8"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+url = "2"
+# 0.6.5 does not compile on our MSRV, although it does not declare that.
+wiremock = "=0.6.4"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -1,21 +1,37 @@
 //! Single shared HTTP/1.1 & HTTP/2 transport used by both `brunt send` and
 //! `brunt load` so debugging and load testing always execute identically.
+//!
+//! A [`Client`] holds the immutable configuration and is cheap to clone. Each
+//! virtual user opens its own [`Session`], which owns that user's cookies,
+//! connections, and TLS session cache.
+//!
+//! ```no_run
+//! use brunt_http::{Client, ClientConfig, HttpRequest, Method};
+//!
+//! # async fn demo() -> Result<(), brunt_http::HttpError> {
+//! let client = Client::new(ClientConfig::default())?;
+//! let mut session = client.session();
+//! let request = HttpRequest::new(Method::GET, "https://example.com/users")?;
+//! let response = session.send(request).await?;
+//! println!("{} in {:?}", response.status, response.timings.total);
+//! # Ok(())
+//! # }
+//! ```
 
-use std::time::Duration;
+mod client;
+mod connect;
+mod cookies;
+mod error;
+mod message;
+mod redirect;
+mod timing;
 
-use brunt_plan::ExecutionPlan;
+pub use client::{Client, ClientConfig, HttpVersion, Session};
+pub use error::HttpError;
+pub use message::{HttpRequest, HttpResponse, Redirect};
+pub use timing::PhaseTimings;
 
-/// Per-phase request timings captured by the shared transport.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PhaseTimings {
-    pub dns: Duration,
-    pub connect: Duration,
-    pub tls: Duration,
-    pub ttfb: Duration,
-    pub total: Duration,
-}
-
-/// Validates that an execution plan contains at least one runnable request.
-pub fn is_runnable(plan: &ExecutionPlan) -> bool {
-    !plan.steps.is_empty()
-}
+pub use bytes::Bytes;
+pub use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version, header};
+pub use tokio_rustls::rustls::pki_types::CertificateDer;
+pub use url::Url;

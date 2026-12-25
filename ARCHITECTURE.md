@@ -34,6 +34,8 @@ This guarantees that a request that succeeds during debugging behaves identicall
       Live dashboard     JSON report, baseline compare, exit codes
 ```
 
+`brunt-http` depends on no other workspace crate. It defines the resolved `HttpRequest` it sends, and `brunt-plan` compiles templates, variables, and auth into that type.
+
 ## Crate Responsibilities
 
 | Crate | Responsibility | GUI/TUI Deps |

@@ -38,6 +38,7 @@ mod health;
 mod load_test;
 mod run;
 mod schedule;
+mod timer;
 mod user;
 
 pub use config::{LoadConfig, LoadModel};

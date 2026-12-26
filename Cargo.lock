@@ -287,9 +287,7 @@ dependencies = [
 name = "brunt-tui"
 version = "0.1.0-dev"
 dependencies = [
- "brunt-collection",
  "brunt-engine",
- "brunt-plan",
  "brunt-stats",
  "insta",
  "ratatui",
@@ -1922,6 +1920,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-link 0.101.0",

@@ -18,6 +18,8 @@ pub(crate) enum Outcome {
     /// The request could not be built, for example because an earlier step
     /// failed and did not set a variable this one needs.
     NotSent(PlanError),
+    /// The test was over before the request could be sent.
+    TooLate,
 }
 
 pub(crate) struct Exchange {
@@ -30,12 +32,22 @@ pub(crate) struct Exchange {
 }
 
 impl VirtualUser {
-    pub async fn run(&mut self, step: &CompiledStep) -> Result<Outcome, EngineError> {
+    /// Sends the request of `step`, unless the test `is_over` at that moment.
+    pub async fn run(
+        &mut self,
+        step: &CompiledStep,
+        is_over: impl Fn(Instant) -> bool,
+    ) -> Result<Outcome, EngineError> {
         let request = match step.prepare(&mut self.vars) {
             Ok((request, _)) => request,
             Err(err) => return Ok(Outcome::NotSent(err)),
         };
+        // Decided with the recorded time, so that every request that is sent
+        // also counts.
         let sent = Instant::now();
+        if is_over(sent) {
+            return Ok(Outcome::TooLate);
+        }
         let result = self.session.send(request.clone()).await;
         let finished = Instant::now();
         let (response, failure) = match result {

@@ -82,7 +82,7 @@ where
             head,
         });
         if !reply.delay.is_zero() {
-            tokio::time::sleep(reply.delay).await;
+            wait(reply.delay).await;
         }
         let Reply {
             status,
@@ -94,5 +94,15 @@ where
         let message =
             format!("HTTP/1.1 {status} Test\r\ncontent-length: {length}\r\n{headers}\r\n{body}");
         socket.write_all(message.as_bytes()).await?;
+    }
+}
+
+async fn wait(delay: Duration) {
+    if cfg!(windows) {
+        // Tokio's timers are up to 16 ms late there, unlike those of threads.
+        let waited = tokio::task::spawn_blocking(move || std::thread::sleep(delay)).await;
+        waited.expect("sleeping does not panic");
+    } else {
+        tokio::time::sleep(delay).await;
     }
 }

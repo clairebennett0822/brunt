@@ -109,9 +109,11 @@ pub struct SendArgs {
     pub json: bool,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct LoadArgs {
-    /// Request YAML file, directory, or URL to load test
+    /// Request YAML file, collection directory, HTTP(S) URL, or `curl ...` command string
+    /// (defaults to `.` with `--scenario`)
+    #[arg(required_unless_present = "scenario")]
     pub target: Option<String>,
 
     /// Named scenario from `brunt.yml`
@@ -122,7 +124,11 @@ pub struct LoadArgs {
     #[arg(long)]
     pub env: Option<String>,
 
-    /// Fixed concurrency virtual users
+    /// Variable override in `KEY=VALUE` format (repeatable)
+    #[arg(long = "var", value_name = "KEY=VALUE", value_parser = parse_key_val)]
+    pub vars: Vec<(String, String)>,
+
+    /// Virtual users, or with a fixed rate the most to use [default: 10, or 100 with a rate]
     #[arg(short = 'c', long)]
     pub vus: Option<usize>,
 
@@ -130,7 +136,7 @@ pub struct LoadArgs {
     #[arg(long)]
     pub rate: Option<u64>,
 
-    /// Test duration (e.g. `30s`, `1m`)
+    /// Measured duration, not including the warmup (e.g. `30s`, `1m`) [default: 30s]
     #[arg(short = 'd', long, value_parser = parse_duration_arg)]
     pub duration: Option<Duration>,
 
@@ -146,11 +152,12 @@ pub struct LoadArgs {
     #[arg(long)]
     pub baseline: Option<PathBuf>,
 
-    /// Fail with exit code 1 if threshold matches (repeatable)
+    /// Fail with exit code 1 if threshold matches, in addition to the rules of the scenario
+    /// (repeatable)
     #[arg(long = "fail-if", value_name = "EXPR")]
     pub fail_if: Vec<String>,
 
-    /// Emit structured JSON output
+    /// Print the report as JSON, without the live dashboard
     #[arg(long)]
     pub json: bool,
 }

@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,8 +9,185 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
-fn ecommerce_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../brunt-collection/tests/fixtures/ecommerce")
+struct FixtureDir(PathBuf);
+
+impl FixtureDir {
+    fn new(prefix: &str) -> Self {
+        Self(temp_dir(prefix))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn write(&self, rel: &str, content: &str) {
+        let full = self.0.join(rel);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(full, content).unwrap();
+    }
+}
+
+impl Drop for FixtureDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn create_sample_collection(prefix: &str) -> FixtureDir {
+    let dir = FixtureDir::new(prefix);
+    dir.write(
+        "opencollection.yml",
+        r#"opencollection: 1.0.0
+
+info:
+  name: Sample API
+  version: "1.0.0"
+
+request:
+  auth:
+    type: bearer
+    token: "{{token}}"
+  headers:
+    - name: X-Override-Me
+      value: from-collection
+  variables:
+    - name: baseUrl
+      value: https://api.example.com
+    - name: apiVersion
+      value: 2
+"#,
+    );
+    dir.write(
+        "environments/Staging.yml",
+        r#"name: Staging
+variables:
+  - name: baseUrl
+    value: https://staging.example.com
+  - name: token
+    secret: true
+"#,
+    );
+    dir.write(
+        "auth/folder.yml",
+        r#"info:
+  name: Auth
+  type: folder
+  seq: 1
+
+request:
+  auth:
+    type: basic
+    username: "{{user}}"
+    password: "{{password}}"
+  headers:
+    - name: X-Override-Me
+      value: from-auth-folder
+"#,
+    );
+    dir.write(
+        "auth/login.yml",
+        r#"info:
+  name: Login
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{baseUrl}}/v{{apiVersion}}/login"
+  headers:
+    - name: Content-Type
+      value: application/json
+    - name: X-Override-Me
+      value: from-login-request
+  body:
+    type: json
+    data: '{"user": "{{user}}", "password": "{{password}}"}'
+  auth: inherit
+
+runtime:
+  actions:
+    - type: set-variable
+      phase: after-response
+      selector:
+        expression: res.body.token
+        method: jsonq
+      variable:
+        name: token
+        scope: runtime
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: 200
+"#,
+    );
+    dir.write(
+        "orders/folder.yml",
+        r#"info:
+  name: Orders
+  type: folder
+  seq: 2
+
+request:
+  auth: inherit
+  scripts:
+    - type: before-request
+      code: console.log("orders folder hook");
+"#,
+    );
+    dir.write(
+        "orders/list.yml",
+        r#"info:
+  name: List Orders
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{baseUrl}}/orders"
+  auth: inherit
+"#,
+    );
+    dir.write(
+        "admin/folder.yml",
+        r#"info:
+  name: Admin
+  type: folder
+  seq: 3
+
+request:
+  auth:
+    type: oauth2
+    flow: client_credentials
+"#,
+    );
+    dir.write(
+        "admin/audit.yml",
+        r#"info:
+  name: Audit Log
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{baseUrl}}/admin/audit"
+  auth: inherit
+"#,
+    );
+    dir.write(
+        "health-graphql.yml",
+        r#"info:
+  name: Health GraphQL
+  type: graphql
+  seq: 99
+
+graphql:
+  method: POST
+  url: "{{baseUrl}}/graphql"
+"#,
+    );
+    dir
 }
 
 fn temp_dir(prefix: &str) -> PathBuf {
@@ -29,12 +206,13 @@ fn temp_dir(prefix: &str) -> PathBuf {
 
 #[test]
 fn check_subcommand_reports_collection_diagnostics_and_json() {
+    let fixture = create_sample_collection("check");
     let bin = env!("CARGO_BIN_EXE_brunt");
 
-    // Full ecommerce fixture has unsupported scripts, graphql, oauth2, and missing vars -> exit 1.
+    // Full sample collection has unsupported scripts, graphql, and oauth2 -> exit 1.
     let out = Command::new(bin)
         .arg("check")
-        .arg(ecommerce_root())
+        .arg(fixture.path())
         .args([
             "--env",
             "staging",
@@ -42,10 +220,6 @@ fn check_subcommand_reports_collection_diagnostics_and_json() {
             "user=alice",
             "--var",
             "password=s3cr3t",
-            "--var",
-            "apiKey=key-123",
-            "--var",
-            "queryKey=qkey-456",
         ])
         .output()
         .unwrap();
@@ -60,7 +234,7 @@ fn check_subcommand_reports_collection_diagnostics_and_json() {
     // JSON mode produces structured summary + per-request diagnostics.
     let json_out = Command::new(bin)
         .args(["check", "--json"])
-        .arg(ecommerce_root())
+        .arg(fixture.path())
         .args(["--env", "staging"])
         .output()
         .unwrap();
@@ -74,7 +248,7 @@ fn check_subcommand_reports_collection_diagnostics_and_json() {
     // Single valid request file with required env + vars -> exit 0.
     let single = Command::new(bin)
         .arg("check")
-        .arg(ecommerce_root().join("auth/login.yml"))
+        .arg(fixture.path().join("auth/login.yml"))
         .args([
             "--env",
             "staging",
@@ -140,8 +314,9 @@ async fn send_subcommand_executes_request_redacts_secrets_and_evaluates_assertio
         .mount(&server)
         .await;
 
+    let fixture = create_sample_collection("send");
     let bin = env!("CARGO_BIN_EXE_brunt");
-    let login_yml = ecommerce_root().join("auth/login.yml");
+    let login_yml = fixture.path().join("auth/login.yml");
 
     // Default output redacts Authorization, Set-Cookie, password, token, and extracted token variable.
     let out = Command::new(bin)

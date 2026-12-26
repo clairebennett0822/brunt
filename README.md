@@ -13,7 +13,7 @@ If your API requests already live in Git as [Bruno](https://www.usebruno.com/) (
 1. **Zero-migration load testing** — Run single requests, directories, or multi-step scenarios (login once per VU, extract tokens, run assertions) directly from OpenCollection YAML or `curl`.
 2. **Trustworthy numbers & in-place debugging** — Coordinated-omission-corrected latency percentiles (`HdrHistogram`), per-VU variable/cookie isolation, and a live terminal dashboard where you can inspect failing request/response samples, edit, and resend.
 
-## Planned CLI Surface
+## Usage
 
 ```bash
 # Send a single request with full request/response and phase timings
@@ -28,10 +28,16 @@ brunt load users/list.yml -c 50 -d 30s
 # Load test a multi-step scenario defined in brunt.yml
 brunt load --scenario checkout --allow-host staging.example.com
 
+# Fixed rate instead of fixed concurrency, with at most 200 virtual users
+brunt load users/list.yml --rate 500 -c 200
+
 # CI regression gate against a saved baseline
+brunt load --scenario checkout --json > main.json
 brunt load --scenario checkout --baseline main.json --fail-if 'p99 > +20%'
 brunt compare main.json now.json
 ```
+
+In a terminal, `brunt load` shows a live dashboard: `Enter` inspects failures, `e` edits a failing request and sends it again, `+`/`-` change the virtual users, and `q` quits. If the output is piped, in CI, or with `--json`, it only prints the report.
 
 ## Workspace Layout
 

@@ -72,9 +72,9 @@ impl LoadTest {
             .ok_or_else(|| EngineError::UnknownStep(source.into()))?;
         let mut user = self.ready_user().await?;
         for step in &steps[..index] {
-            user.run(step).await?;
+            user.run(step, |_| false).await?;
         }
-        let exchange = match user.run(&steps[index]).await? {
+        let exchange = match user.run(&steps[index], |_| false).await? {
             Outcome::Sent(exchange) => exchange,
             Outcome::NotSent(err) => {
                 return Err(EngineError::NothingToSend {
@@ -82,6 +82,7 @@ impl LoadTest {
                     message: self.redact(&err.to_string(), &user),
                 });
             }
+            Outcome::TooLate => unreachable!("a replay has no deadline"),
         };
         let (mut request, mut response) = exchange.samples();
         if self.config.redact {
@@ -118,12 +119,13 @@ impl LoadTest {
         user: &mut VirtualUser,
         step: &CompiledStep,
     ) -> Result<(), EngineError> {
-        let message = match user.run(step).await? {
+        let message = match user.run(step, |_| false).await? {
             Outcome::Sent(exchange) => match exchange.failure {
                 Some((_, message)) => message,
                 None => return Ok(()),
             },
             Outcome::NotSent(err) => err.to_string(),
+            Outcome::TooLate => unreachable!("the setup has no deadline"),
         };
         Err(EngineError::Setup {
             step: step.name().to_owned(),

@@ -72,13 +72,7 @@ async fn users_are_isolated_and_setup_is_not_measured() {
         );
     }
     let requests: usize = seen.values().map(Vec::len).sum();
-    // Each user may send one more request just as the test ends, which does not
-    // count. The four logins must not count either.
-    let ok = result.summary().counts().ok as usize;
-    assert!(
-        (requests - 4..=requests).contains(&ok),
-        "{ok} of {requests}"
-    );
+    assert_eq!(result.summary().counts().ok, requests as u64);
     assert_eq!(result.steps.len(), 1);
 }
 
@@ -196,7 +190,12 @@ async fn connection_failures_are_results() {
         .await
         .unwrap();
     let errors: Vec<_> = result.summary().errors().collect();
-    assert_eq!(errors, [(ErrorKind::Connect, 10)]);
+    // Ten are due, but Windows tries to connect for two seconds, which keeps the
+    // five users from sending more.
+    assert!(
+        matches!(*errors, [(ErrorKind::Connect, 5..=10)]),
+        "{errors:?}"
+    );
 }
 
 #[tokio::test]

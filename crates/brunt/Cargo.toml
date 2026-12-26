@@ -15,14 +15,14 @@ brunt-engine.workspace = true
 brunt-http.workspace = true
 brunt-plan.workspace = true
 brunt-report.workspace = true
-brunt-stats.workspace = true
 brunt-tui.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
 
 [dev-dependencies]
+brunt-stats.workspace = true
 wiremock.workspace = true
 
 [lints]

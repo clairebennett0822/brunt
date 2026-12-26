@@ -3,6 +3,8 @@ use std::time::{Duration, Instant};
 
 use tokio::runtime::Handle;
 
+use crate::timer::Timer;
+
 /// Pause between checks of how late the runtime wakes up a sleeping task.
 const PROBE_INTERVAL: Duration = Duration::from_millis(20);
 /// Delay that a healthy runtime rarely exceeds. Timers alone are up to about
@@ -24,12 +26,12 @@ pub(crate) struct Health {
 
 impl Health {
     /// Updates the measurements until cancelled.
-    pub async fn watch(&self) {
+    pub async fn watch(&self, timer: &Timer) {
         let started = Instant::now();
         let busy_before = busy_time();
         loop {
             let asleep = Instant::now();
-            tokio::time::sleep(PROBE_INTERVAL).await;
+            timer.sleep_until(asleep + PROBE_INTERVAL).await;
             if asleep.elapsed() > PROBE_INTERVAL + LATE {
                 self.late.fetch_add(1, Ordering::Relaxed);
             }
@@ -89,7 +91,7 @@ mod tests {
             }
         });
         let health = Health::default();
-        let _ = tokio::time::timeout(Duration::from_millis(600), health.watch()).await;
+        let _ = tokio::time::timeout(Duration::from_millis(600), health.watch(&Timer::new())).await;
         hog.abort();
         health.bottleneck()
     }

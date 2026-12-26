@@ -28,7 +28,34 @@ pub enum DiagnosticKind {
     MissingScenario,
     MissingScenarioStep,
     MissingMultipartFile,
+    ParseError,
     ParseWarning,
+}
+
+impl DiagnosticKind {
+    /// Returns a stable snake_case identifier for JSON diagnostics and CLI output.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UnsupportedRequestType => "unsupported_request_type",
+            Self::UnsupportedAuth => "unsupported_auth",
+            Self::UnsupportedBody => "unsupported_body",
+            Self::UnsupportedScript => "unsupported_script",
+            Self::UnsupportedAction => "unsupported_action",
+            Self::UnsupportedAssertion => "unsupported_assertion",
+            Self::MissingVariable => "missing_variable",
+            Self::MissingSecretVariable => "missing_secret_variable",
+            Self::VariableCycle => "variable_cycle",
+            Self::InvalidMethod => "invalid_method",
+            Self::InvalidUrl => "invalid_url",
+            Self::InvalidHeader => "invalid_header",
+            Self::UnknownEnvironment => "unknown_environment",
+            Self::MissingScenario => "missing_scenario",
+            Self::MissingScenarioStep => "missing_scenario_step",
+            Self::MissingMultipartFile => "missing_multipart_file",
+            Self::ParseError => "parse_error",
+            Self::ParseWarning => "parse_warning",
+        }
+    }
 }
 
 /// Diagnostic produced during pre-flight collection validation (`brunt check`)

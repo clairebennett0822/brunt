@@ -29,10 +29,10 @@ pub use curl::parse_curl;
 pub use error::{CollectionError, ParseWarning};
 pub use model::{
     ActionPhase, ActionSelector, ActionVariable, ApiKeyPlacement, Assertion, AuthConfig,
-    BruntConfig, Collection, CollectionItem, Environment, Folder, HttpMethod, KeyValue,
-    LoadProfile, LoadedRequest, MultipartField, MultipartValue, Param, ParamKind, ParsedCurl,
-    RequestBody, RequestSettings, RequestSpec, ResolvedAuth, RuntimeAction, RuntimeSpec,
-    ScenarioConfig, Script, ScriptPhase, UnsupportedRequest, Variable,
+    BruntConfig, Collection, CollectionItem, Environment, Folder, HttpMethod, InvalidFile,
+    KeyValue, LoadProfile, LoadedRequest, MultipartField, MultipartValue, Param, ParamKind,
+    ParsedCurl, RequestBody, RequestSettings, RequestSpec, ResolvedAuth, RuntimeAction,
+    RuntimeSpec, ScenarioConfig, Script, ScriptPhase, UnsupportedRequest, Variable,
 };
 pub use opencollection::{
     load_collection, load_request_file, parse_environment_yaml, parse_request_yaml,

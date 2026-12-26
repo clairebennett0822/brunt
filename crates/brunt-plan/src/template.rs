@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
+use crate::dynamic::resolve_dynamic_var;
 use crate::error::PlanError;
 use crate::vars::VarStore;
 
@@ -118,6 +119,10 @@ fn render_with_stack(
                         out.push_str("{{");
                         out.push_str(&name);
                         out.push_str("}}");
+                        continue;
+                    }
+                    if let Some(generated) = resolve_dynamic_var(&name) {
+                        out.push_str(&generated);
                         continue;
                     }
                     return Err(PlanError::MissingVariable { name });

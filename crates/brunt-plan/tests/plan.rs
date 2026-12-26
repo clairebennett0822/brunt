@@ -903,3 +903,144 @@ runtime:
     assert_eq!(vu.get("pattern").as_deref(), Some("{{notAVar}}"));
     assert_eq!(req.timeout, None);
 }
+
+#[test]
+fn supports_builtin_dynamic_variables_and_rejects_unknown_dynamic_names() {
+    let yaml = r#"
+info:
+  name: Dynamic Monitor
+  type: http
+http:
+  method: POST
+  url: "https://api.example.com/monitors/{{$randomDomainWord}}?id={{$guid}}"
+  headers:
+    - name: X-Request-Id
+      value: "{{$randomUUID}}"
+    - name: X-Timestamp
+      value: "{{$timestamp}}"
+  body:
+    type: json
+    data: '{"at":"{{$isoTimestamp}}","n":{{$randomInt}}}'
+"#;
+    let (spec, _) = parse_request_yaml(yaml, Some(Path::new("monitor.yml"))).unwrap();
+    let check = check_request(&spec, None, &PlanOptions::default());
+    assert_eq!(
+        check.status,
+        RequestStatus::Loadable,
+        "{:?}",
+        check.diagnostics
+    );
+
+    let plan = compile_request(&spec, None, &PlanOptions::default()).unwrap();
+    // Static host is still resolved cleanly without fabricating random hostnames.
+    assert_eq!(plan.target_hosts(), vec!["api.example.com"]);
+
+    let vu = plan.new_vu_state();
+    let req1 = plan.steps[0].render(&vu).unwrap();
+    let req2 = plan.steps[0].render(&vu).unwrap();
+    assert_ne!(
+        req1.headers["x-request-id"], req2.headers["x-request-id"],
+        "each render should generate a fresh UUID"
+    );
+    let body1: serde_json::Value = serde_json::from_slice(&req1.body).unwrap();
+    assert!(body1["at"].as_str().unwrap().ends_with('Z'));
+    assert!(body1["n"].as_u64().unwrap() <= 1000);
+
+    // Explicit `--var` overrides still take precedence over built-in generators.
+    let fixed_plan = compile_request(
+        &spec,
+        None,
+        &PlanOptions::default().with_var("$randomDomainWord", "fixedword"),
+    )
+    .unwrap();
+    let fixed_req = fixed_plan.steps[0]
+        .render(&fixed_plan.new_vu_state())
+        .unwrap();
+    assert!(
+        fixed_req.url().path().starts_with("/monitors/fixedword"),
+        "{}",
+        fixed_req.url()
+    );
+
+    // Dynamic host placeholder like `https://{{$randomDomainWord}}.example.com` must NOT fabricate a static host.
+    let dyn_host_spec = RequestSpec::new(
+        "Dyn Host",
+        HttpMethod::Get,
+        "https://{{$randomDomainWord}}.example.com/ping",
+    );
+    let dyn_host_plan = compile_request(&dyn_host_spec, None, &PlanOptions::default()).unwrap();
+    assert!(dyn_host_plan.target_hosts().is_empty());
+
+    // Unknown `{{$unsupported}}` dynamic variable must still fail fast with exact file & line.
+    let bad_yaml = "info:\n  name: Bad Dyn\n  type: http\nhttp:\n  method: GET\n  url: \"https://api.example.com/{{$notARealFaker}}\"\n";
+    let (bad_spec, _) = parse_request_yaml(bad_yaml, Some(Path::new("bad-dyn.yml"))).unwrap();
+    let bad_check = check_request(&bad_spec, None, &PlanOptions::default());
+    assert_eq!(bad_check.status, RequestStatus::Unsupported);
+    assert_eq!(
+        bad_check.diagnostics[0].kind,
+        DiagnosticKind::MissingVariable
+    );
+    assert!(
+        bad_check.diagnostics[0]
+            .message
+            .contains("unsupported dynamic variable")
+    );
+}
+
+#[test]
+fn check_collection_surfaces_per_file_parse_errors_without_hiding_valid_requests() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "brunt_plan_resilient_{}_{}",
+        std::process::id(),
+        unique
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("opencollection.yml"),
+        "opencollection: 1.0.0\ninfo:\n  name: Resilient\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("brunt.yml"),
+        "scenarios:\n  good:\n    steps: [valid.yml]\n  bad:\n    steps: [broken.yml]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("valid.yml"),
+        "info:\n  name: Valid Ping\n  type: http\nhttp:\n  method: GET\n  url: https://api.example.com/ping\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("broken.yml"), "http:\n  method: [unclosed\n").unwrap();
+
+    let collection = load_collection(&dir).expect("collection loads resiliently");
+    let report = check_collection(&collection, &PlanOptions::default());
+    assert!(!report.is_ok());
+    assert_eq!(report.loadable_count(), 1);
+    assert_eq!(report.unsupported_count(), 1);
+    assert!(report.errors().iter().any(|d| {
+        d.kind == DiagnosticKind::ParseError
+            && d.kind.as_str() == "parse_error"
+            && d.file.ends_with("broken.yml")
+            && d.line.is_some()
+    }));
+
+    // Scenario referencing only valid files still compiles cleanly!
+    let good_plan = compile_scenario(&collection, "good", &PlanOptions::default())
+        .expect("scenario using valid files should compile despite unrelated broken file");
+    assert_eq!(good_plan.steps.len(), 1);
+
+    // Scenario referencing the broken file surfaces the exact `ParseError` rather than "not found".
+    let bad_err = compile_scenario(&collection, "bad", &PlanOptions::default()).unwrap_err();
+    assert!(
+        bad_err
+            .diagnostics()
+            .iter()
+            .any(|d| d.kind == DiagnosticKind::ParseError && d.file.ends_with("broken.yml"))
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

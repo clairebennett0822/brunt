@@ -12,15 +12,15 @@ use crate::brunt_config::load_brunt_config;
 use crate::model::merge_header_scope;
 use crate::serde_util::{
     collect_unknown_fields, deserialize_null_default, deserialize_opt_scalar_string,
-    deserialize_scalar_string, parse_yaml_with_lines,
+    deserialize_opt_variable_value, deserialize_scalar_string, parse_yaml_with_lines,
 };
 use crate::yaml_lines::YamlLineIndex;
 use crate::{
     ActionPhase, ActionSelector, ActionVariable, ApiKeyPlacement, Assertion, AuthConfig,
     BruntConfig, Collection, CollectionError, CollectionItem, Environment, Folder, HttpMethod,
-    KeyValue, LoadedRequest, MultipartField, MultipartValue, Param, ParamKind, ParseWarning,
-    RequestBody, RequestSettings, RequestSpec, ResolvedAuth, RuntimeAction, RuntimeSpec, Script,
-    ScriptPhase, UnsupportedRequest, Variable,
+    InvalidFile, KeyValue, LoadedRequest, MultipartField, MultipartValue, Param, ParamKind,
+    ParseWarning, RequestBody, RequestSettings, RequestSpec, ResolvedAuth, RuntimeAction,
+    RuntimeSpec, Script, ScriptPhase, UnsupportedRequest, Variable,
 };
 
 const ROOT_FILENAMES: [&str; 2] = ["opencollection.yml", "opencollection.yaml"];
@@ -89,6 +89,10 @@ struct RawCollectionConfig {
 struct RawExtensions {
     #[serde(default)]
     bruno: Option<RawBrunoExtension>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    ignore: Vec<String>,
+    #[serde(default, rename = "presets")]
+    _presets: Option<IgnoredAny>,
     #[serde(flatten)]
     extra: BTreeMap<String, IgnoredAny>,
 }
@@ -97,6 +101,8 @@ struct RawExtensions {
 struct RawBrunoExtension {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     ignore: Vec<String>,
+    #[serde(default, rename = "presets")]
+    _presets: Option<IgnoredAny>,
     #[serde(flatten)]
     extra: BTreeMap<String, IgnoredAny>,
 }
@@ -159,6 +165,37 @@ struct RawScopeRuntime {
     actions: Vec<RawAction>,
     #[serde(flatten)]
     extra: BTreeMap<String, IgnoredAny>,
+}
+
+/// Lightweight probe deserialized before `RawRequestFile` so non-HTTP request
+/// types (`websocket`, `graphql`, `grpc`) skip HTTP-only schema validation and
+/// stray OpenAPI/Swagger/AsyncAPI documents are detected cleanly.
+#[derive(Debug, Default, Deserialize)]
+struct RawFileProbe {
+    #[serde(default)]
+    info: Option<RawProbeInfo>,
+    #[serde(default)]
+    http: Option<IgnoredAny>,
+    #[serde(default)]
+    openapi: Option<IgnoredAny>,
+    #[serde(default)]
+    swagger: Option<IgnoredAny>,
+    #[serde(default)]
+    asyncapi: Option<IgnoredAny>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawProbeInfo {
+    #[serde(default, deserialize_with = "deserialize_opt_scalar_string")]
+    name: Option<String>,
+    #[serde(
+        default,
+        rename = "type",
+        deserialize_with = "deserialize_opt_scalar_string"
+    )]
+    kind: Option<String>,
+    #[serde(default)]
+    seq: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -251,7 +288,7 @@ struct RawParam {
 struct RawVariable {
     #[serde(default, deserialize_with = "deserialize_scalar_string")]
     name: String,
-    #[serde(default, deserialize_with = "deserialize_opt_scalar_string")]
+    #[serde(default, deserialize_with = "deserialize_opt_variable_value")]
     value: Option<String>,
     #[serde(default)]
     secret: bool,
@@ -900,6 +937,7 @@ pub fn load_collection(root: impl AsRef<Path>) -> Result<Collection, CollectionE
     };
 
     let mut warnings = Vec::new();
+    let mut invalid_files = Vec::new();
     let parsed_root = load_root_manifest(&root_file, &mut warnings)?;
 
     let mut ignore_names: HashSet<String> = HashSet::from([
@@ -911,7 +949,7 @@ pub fn load_collection(root: impl AsRef<Path>) -> Result<Collection, CollectionE
         ignore_names.insert(entry);
     }
 
-    let environments = load_environments(root, &mut warnings)?;
+    let environments = load_environments(root, &mut warnings, Some(&mut invalid_files))?;
     let brunt_config = load_optional_brunt_config(root, &mut warnings)?;
 
     let root_layer = ScopeLayer {
@@ -924,7 +962,13 @@ pub fn load_collection(root: impl AsRef<Path>) -> Result<Collection, CollectionE
     };
     let ancestors = vec![root_layer];
 
-    let items = load_directory_items(root, &ignore_names, &ancestors, &mut warnings)?;
+    let items = load_directory_items(
+        root,
+        &ignore_names,
+        &ancestors,
+        &mut warnings,
+        &mut invalid_files,
+    )?;
 
     let resolved_root = absolutize_and_normalize(root);
     let default_name = resolved_root
@@ -947,6 +991,7 @@ pub fn load_collection(root: impl AsRef<Path>) -> Result<Collection, CollectionE
         items,
         brunt_config,
         warnings,
+        invalid_files,
     })
 }
 
@@ -990,7 +1035,7 @@ pub fn load_request_file(path: impl AsRef<Path>) -> Result<LoadedRequest, Collec
                     });
                 }
             }
-            environments = load_environments(&root_dir, &mut warnings)?;
+            environments = load_environments(&root_dir, &mut warnings, None)?;
             brunt_config = load_optional_brunt_config(&root_dir, &mut warnings)?;
             collection_root = Some(root_dir);
         } else if let Some(folder_file) = find_first_existing(parent, &FOLDER_FILENAMES) {
@@ -1016,6 +1061,12 @@ pub fn load_request_file(path: impl AsRef<Path>) -> Result<LoadedRequest, Collec
                     "unsupported request type `{}` (only `http` is supported in v0.1)",
                     unsup.request_type
                 ),
+            });
+        }
+        ParsedRequestFile::NonCollection { kind, .. } => {
+            return Err(CollectionError::InvalidRequest {
+                path: path.to_path_buf(),
+                message: format!("file is a `{kind}` specification, not an OpenCollection request"),
             });
         }
     };
@@ -1045,6 +1096,12 @@ pub fn parse_request_yaml(
                 "unsupported request type `{}` (only `http` is supported in v0.1)",
                 unsup.request_type
             ),
+        }),
+        ParsedRequestFile::NonCollection { kind, .. } => Err(CollectionError::InvalidRequest {
+            path: source_path
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("<inline>")),
+            message: format!("file is a `{kind}` specification, not an OpenCollection request"),
         }),
     }
 }
@@ -1122,6 +1179,10 @@ struct ParsedFolder {
 enum ParsedRequestFile {
     Http(Box<RequestSpec>),
     Unsupported(UnsupportedRequest),
+    NonCollection {
+        kind: &'static str,
+        line: Option<usize>,
+    },
 }
 
 fn load_root_manifest(
@@ -1170,6 +1231,7 @@ fn load_root_manifest(
             &lines,
             warnings,
         );
+        ignore.extend(extensions.ignore);
         if let Some(bruno) = extensions.bruno {
             collect_unknown_fields(
                 &bruno.extra,
@@ -1178,7 +1240,7 @@ fn load_root_manifest(
                 &lines,
                 warnings,
             );
-            ignore = bruno.ignore;
+            ignore.extend(bruno.ignore);
         }
     }
 
@@ -1342,6 +1404,7 @@ fn extract_scope_request(
 fn load_environments(
     root: &Path,
     warnings: &mut Vec<ParseWarning>,
+    mut invalid_files: Option<&mut Vec<InvalidFile>>,
 ) -> Result<BTreeMap<String, Environment>, CollectionError> {
     let env_dir = root.join("environments");
     if !env_dir.is_dir() {
@@ -1371,9 +1434,19 @@ fn load_environments(
             path: path.clone(),
             source,
         })?;
-        let (env, env_warnings) = parse_environment_yaml(&content, Some(&path))?;
-        warnings.extend(env_warnings);
-        environments.insert(env.name.clone(), env);
+        match parse_environment_yaml(&content, Some(&path)) {
+            Ok((env, env_warnings)) => {
+                warnings.extend(env_warnings);
+                environments.insert(env.name.clone(), env);
+            }
+            Err(err) => {
+                if let Some(ref mut out) = invalid_files {
+                    out.push(error_to_invalid_file(err, &path));
+                } else {
+                    return Err(err);
+                }
+            }
+        }
     }
 
     Ok(environments)
@@ -1396,6 +1469,7 @@ fn load_directory_items(
     ignore_names: &HashSet<String>,
     ancestors: &[ScopeLayer],
     warnings: &mut Vec<ParseWarning>,
+    invalid_files: &mut Vec<InvalidFile>,
 ) -> Result<Vec<CollectionItem>, CollectionError> {
     let mut entries = Vec::new();
     let read_dir = fs::read_dir(dir).map_err(|source| CollectionError::Io {
@@ -1421,7 +1495,7 @@ fn load_directory_items(
         }
 
         if path.is_dir() {
-            let folder = load_folder_dir(&path, ignore_names, ancestors, warnings)?;
+            let folder = load_folder_dir(&path, ignore_names, ancestors, warnings, invalid_files)?;
             // Skip completely empty non-collection directories that contain neither folder.yml nor items.
             if !folder.items.is_empty() || find_first_existing(&path, &FOLDER_FILENAMES).is_some() {
                 items.push(CollectionItem::Folder(folder));
@@ -1434,10 +1508,22 @@ fn load_directory_items(
                 path: path.clone(),
                 source,
             })?;
-            match parse_request_file_yaml(&content, Some(&path), ancestors, warnings)? {
-                ParsedRequestFile::Http(req) => items.push(CollectionItem::Request(req)),
-                ParsedRequestFile::Unsupported(unsup) => {
+            match parse_request_file_yaml(&content, Some(&path), ancestors, warnings) {
+                Ok(ParsedRequestFile::Http(req)) => items.push(CollectionItem::Request(req)),
+                Ok(ParsedRequestFile::Unsupported(unsup)) => {
                     items.push(CollectionItem::UnsupportedRequest(unsup));
+                }
+                Ok(ParsedRequestFile::NonCollection { kind, line }) => {
+                    warnings.push(ParseWarning::general(
+                        Some(path),
+                        line,
+                        format!(
+                            "skipping non-OpenCollection YAML file (detected top-level `{kind}:` specification)"
+                        ),
+                    ));
+                }
+                Err(err) => {
+                    invalid_files.push(error_to_invalid_file(err, &path));
                 }
             }
         }
@@ -1475,6 +1561,7 @@ fn load_folder_dir(
     ignore_names: &HashSet<String>,
     ancestors: &[ScopeLayer],
     warnings: &mut Vec<ParseWarning>,
+    invalid_files: &mut Vec<InvalidFile>,
 ) -> Result<Folder, CollectionError> {
     let default_name = dir
         .file_name()
@@ -1482,20 +1569,25 @@ fn load_folder_dir(
         .unwrap_or("folder")
         .to_owned();
 
+    let empty_folder = || ParsedFolder {
+        name: None,
+        seq: None,
+        auth: AuthConfig::Inherit,
+        headers: Vec::new(),
+        variables: Vec::new(),
+        scripts: Vec::new(),
+        actions: Vec::new(),
+    };
+
     let (parsed, folder_file) = match find_first_existing(dir, &FOLDER_FILENAMES) {
-        Some(file) => (load_folder_manifest(&file, warnings)?, Some(file)),
-        None => (
-            ParsedFolder {
-                name: None,
-                seq: None,
-                auth: AuthConfig::Inherit,
-                headers: Vec::new(),
-                variables: Vec::new(),
-                scripts: Vec::new(),
-                actions: Vec::new(),
-            },
-            None,
-        ),
+        Some(file) => match load_folder_manifest(&file, warnings) {
+            Ok(parsed) => (parsed, Some(file)),
+            Err(err) => {
+                invalid_files.push(error_to_invalid_file(err, &file));
+                (empty_folder(), Some(file))
+            }
+        },
+        None => (empty_folder(), None),
     };
 
     let mut next_ancestors = ancestors.to_vec();
@@ -1508,7 +1600,7 @@ fn load_folder_dir(
         actions: parsed.actions.clone(),
     });
 
-    let items = load_directory_items(dir, ignore_names, &next_ancestors, warnings)?;
+    let items = load_directory_items(dir, ignore_names, &next_ancestors, warnings, invalid_files)?;
 
     Ok(Folder {
         name: parsed.name.unwrap_or(default_name),
@@ -1523,19 +1615,76 @@ fn load_folder_dir(
     })
 }
 
+fn error_to_invalid_file(err: CollectionError, fallback_path: &Path) -> InvalidFile {
+    match err {
+        CollectionError::Yaml {
+            path,
+            line,
+            message,
+        } => InvalidFile {
+            path,
+            line,
+            message,
+        },
+        CollectionError::InvalidRequest { path, message } => InvalidFile {
+            path,
+            line: None,
+            message,
+        },
+        other => InvalidFile {
+            path: fallback_path.to_path_buf(),
+            line: None,
+            message: other.to_string(),
+        },
+    }
+}
+
 fn parse_request_file_yaml(
     yaml: &str,
     source_path: Option<&Path>,
     ancestors: &[ScopeLayer],
     warnings: &mut Vec<ParseWarning>,
 ) -> Result<ParsedRequestFile, CollectionError> {
-    let (raw, lines): (RawRequestFile, _) = parse_yaml_with_lines(yaml, source_path)?;
-
     let default_name = source_path
         .and_then(|p| p.file_stem())
         .and_then(|s| s.to_str())
         .unwrap_or("request")
         .to_owned();
+
+    // Probe top-level metadata first so non-HTTP request types (`websocket`, `graphql`, `grpc`)
+    // skip HTTP-only deserialization and stray OpenAPI/Swagger/AsyncAPI specs are skipped cleanly.
+    let (probe, probe_lines): (RawFileProbe, _) = parse_yaml_with_lines(yaml, source_path)?;
+    if let Some(info) = &probe.info {
+        if let Some(kind_str) = info.kind.as_deref() {
+            if !kind_str.eq_ignore_ascii_case("http") {
+                return Ok(ParsedRequestFile::Unsupported(UnsupportedRequest {
+                    name: info.name.clone().unwrap_or(default_name),
+                    request_type: kind_str.to_owned(),
+                    seq: info.seq,
+                    source_path: source_path
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| PathBuf::from("<inline>")),
+                    line: probe_lines.line_of("info.type"),
+                }));
+            }
+        }
+    }
+    if probe.http.is_none() {
+        let non_collection = if probe.openapi.is_some() {
+            Some(("openapi", probe_lines.line_of("openapi")))
+        } else if probe.swagger.is_some() {
+            Some(("swagger", probe_lines.line_of("swagger")))
+        } else if probe.asyncapi.is_some() {
+            Some(("asyncapi", probe_lines.line_of("asyncapi")))
+        } else {
+            None
+        };
+        if let Some((kind, line)) = non_collection {
+            return Ok(ParsedRequestFile::NonCollection { kind, line });
+        }
+    }
+
+    let (raw, lines): (RawRequestFile, _) = parse_yaml_with_lines(yaml, source_path)?;
 
     let (name, kind, seq, tags) = match raw.info {
         Some(info) => {

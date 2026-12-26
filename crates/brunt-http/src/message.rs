@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use bytes::Bytes;
 use http::{HeaderMap, Method, StatusCode, Version};
 use url::Url;
@@ -13,10 +15,16 @@ pub struct HttpRequest {
     /// because the transport derives the framing from `body`.
     pub headers: HeaderMap,
     pub body: Bytes,
+    /// Overrides [`ClientConfig::timeout`](crate::ClientConfig::timeout) for
+    /// this request. The client's connect timeout still applies.
+    pub timeout: Option<Duration>,
+    /// Overrides [`ClientConfig::max_redirects`](crate::ClientConfig::max_redirects)
+    /// for this request. `Some(0)` returns a redirect as it is.
+    pub max_redirects: Option<usize>,
 }
 
 impl HttpRequest {
-    /// Creates a request without headers or body.
+    /// Creates a request without headers, body, or overrides.
     ///
     /// Fails unless `url` is an absolute `http` or `https` URL. Credentials in
     /// the URL are rejected rather than silently dropped.
@@ -29,6 +37,8 @@ impl HttpRequest {
             url,
             headers: HeaderMap::new(),
             body: Bytes::new(),
+            timeout: None,
+            max_redirects: None,
         })
     }
 

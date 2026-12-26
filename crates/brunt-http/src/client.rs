@@ -32,6 +32,8 @@ pub enum HttpVersion {
 }
 
 /// Settings shared by all sessions of a [`Client`].
+///
+/// An [`HttpRequest`] can override `timeout` and `max_redirects` for itself.
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
     pub version: HttpVersion,
@@ -122,7 +124,7 @@ pub struct Session {
 impl Session {
     /// Sends `request`, following redirects, and reads the whole response.
     pub async fn send(&mut self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
-        let limit = self.config.timeout;
+        let limit = request.timeout.unwrap_or(self.config.timeout);
         timeout(limit, self.send_with_redirects(request))
             .await
             .unwrap_or(Err(HttpError::Timeout(limit)))
@@ -132,7 +134,7 @@ impl Session {
         &mut self,
         mut request: HttpRequest,
     ) -> Result<HttpResponse, HttpError> {
-        let max_redirects = self.config.max_redirects;
+        let max_redirects = request.max_redirects.unwrap_or(self.config.max_redirects);
         let mut redirects = Vec::new();
         let mut timings = PhaseTimings::default();
         loop {

@@ -203,6 +203,41 @@ async fn stops_at_the_redirect_limit() {
 }
 
 #[tokio::test]
+async fn requests_override_the_redirect_limit() {
+    let server = MockServer::start().await;
+    for (from, to) in [("/a", "/b"), ("/b", "/c")] {
+        Mock::given(path(from))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", to))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(path("/c"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let config = ClientConfig {
+        max_redirects: 1,
+        ..ClientConfig::default()
+    };
+    let mut session = client(config).session();
+    let mut request = get(format!("{}/a", server.uri()));
+
+    request.max_redirects = Some(0);
+    let response = session.send(request.clone()).await.unwrap();
+    assert_eq!(response.status, StatusCode::FOUND);
+    assert_eq!(response.headers["location"], "/b");
+
+    request.max_redirects = Some(2);
+    let response = session.send(request.clone()).await.unwrap();
+    assert_eq!(response.url.path(), "/c");
+
+    // Earlier overrides must not change the session's own limit.
+    request.max_redirects = None;
+    let err = session.send(request).await.unwrap_err();
+    assert!(matches!(err, HttpError::TooManyRedirects(1)), "{err}");
+}
+
+#[tokio::test]
 async fn speaks_http2_without_tls_when_required() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -241,6 +276,33 @@ async fn timeout_covers_the_whole_request_and_drops_the_connection() {
 
     let next = session.send(get(server.uri())).await.unwrap();
     assert!(!next.connection_reused);
+}
+
+#[tokio::test]
+async fn requests_override_the_timeout() {
+    const SHORT: Duration = Duration::from_millis(100);
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_delay(SHORT * 5))
+        .mount(&server)
+        .await;
+    let mut request = get(server.uri());
+
+    request.timeout = Some(SHORT);
+    let mut session = client(ClientConfig::default()).session();
+    let err = session.send(request.clone()).await.unwrap_err();
+    assert!(
+        matches!(err, HttpError::Timeout(limit) if limit == SHORT),
+        "{err}"
+    );
+
+    request.timeout = Some(Duration::from_secs(30));
+    let config = ClientConfig {
+        timeout: SHORT,
+        ..ClientConfig::default()
+    };
+    let response = client(config).session().send(request).await.unwrap();
+    assert_eq!(response.status, StatusCode::OK);
 }
 
 #[tokio::test]

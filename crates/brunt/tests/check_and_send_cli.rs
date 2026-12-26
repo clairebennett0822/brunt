@@ -266,11 +266,20 @@ async fn send_subcommand_supports_direct_url_curl_and_assertion_failures() {
 
     let bin = env!("CARGO_BIN_EXE_brunt");
 
-    // Direct URL quick mode.
+    // Direct URL quick mode (including repeated `-H` flags preserved in order).
     let direct = Command::new(bin)
         .arg("send")
         .arg(format!("{}/echo", server.uri()))
-        .args(["-H", "X-Mode: quick", "-d", r#"{"ping":true}"#])
+        .args([
+            "-H",
+            "X-Mode: quick",
+            "-H",
+            "Cache-Control: no-cache",
+            "-H",
+            "Cache-Control: no-store",
+            "-d",
+            r#"{"ping":true}"#,
+        ])
         .output()
         .unwrap();
     assert_eq!(
@@ -280,6 +289,14 @@ async fn send_subcommand_supports_direct_url_curl_and_assertion_failures() {
         String::from_utf8_lossy(&direct.stderr)
     );
     let direct_stdout = String::from_utf8(direct.stdout).unwrap();
+    assert!(
+        direct_stdout.contains("> cache-control: no-cache"),
+        "{direct_stdout}"
+    );
+    assert!(
+        direct_stdout.contains("> cache-control: no-store"),
+        "{direct_stdout}"
+    );
     assert!(direct_stdout.contains("\"pong\": true"), "{direct_stdout}");
 
     // `--curl` mode.

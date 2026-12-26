@@ -306,10 +306,17 @@ fn apply_cli_overrides(spec: &mut RequestSpec, args: &SendArgs) -> Result<(), St
             .parse::<HttpMethod>()
             .map_err(|e| e.to_string())?;
     }
-    for (name, value) in &args.headers {
-        spec.headers.retain(|h| !h.name.eq_ignore_ascii_case(name));
-        spec.headers
-            .push(KeyValue::new(name.clone(), value.clone()));
+    if !args.headers.is_empty() {
+        spec.headers.retain(|h| {
+            !args
+                .headers
+                .iter()
+                .any(|(name, _)| h.name.eq_ignore_ascii_case(name))
+        });
+        for (name, value) in &args.headers {
+            spec.headers
+                .push(KeyValue::new(name.clone(), value.clone()));
+        }
     }
     if let Some(data) = &args.data {
         let ct = spec

@@ -4,8 +4,8 @@ use std::process::ExitCode;
 
 use brunt_collection::{load_collection, load_request_file};
 use brunt_plan::{
-    CheckReport, Diagnostic, DiagnosticKind, DiagnosticSeverity, PlanOptions, RequestStatus,
-    check_collection, check_loaded_request, check_scenario,
+    CheckReport, Diagnostic, DiagnosticSeverity, PlanOptions, RequestStatus, check_collection,
+    check_loaded_request, check_scenario,
 };
 use brunt_report::{EXIT_OK, EXIT_THRESHOLD_FAILED, EXIT_USAGE_ERROR};
 use serde::Serialize;
@@ -202,32 +202,10 @@ fn diag_to_json(d: &Diagnostic) -> DiagnosticJson {
             DiagnosticSeverity::Error => "error",
             DiagnosticSeverity::Warning => "warning",
         },
-        kind: diagnostic_kind_str(d.kind).to_owned(),
+        kind: d.kind.as_str().to_owned(),
         file: d.file.clone(),
         line: d.line,
         message: d.message.clone(),
-    }
-}
-
-fn diagnostic_kind_str(kind: DiagnosticKind) -> &'static str {
-    match kind {
-        DiagnosticKind::UnsupportedRequestType => "unsupported_request_type",
-        DiagnosticKind::UnsupportedAuth => "unsupported_auth",
-        DiagnosticKind::UnsupportedBody => "unsupported_body",
-        DiagnosticKind::UnsupportedScript => "unsupported_script",
-        DiagnosticKind::UnsupportedAction => "unsupported_action",
-        DiagnosticKind::UnsupportedAssertion => "unsupported_assertion",
-        DiagnosticKind::MissingVariable => "missing_variable",
-        DiagnosticKind::MissingSecretVariable => "missing_secret_variable",
-        DiagnosticKind::VariableCycle => "variable_cycle",
-        DiagnosticKind::InvalidMethod => "invalid_method",
-        DiagnosticKind::InvalidUrl => "invalid_url",
-        DiagnosticKind::InvalidHeader => "invalid_header",
-        DiagnosticKind::UnknownEnvironment => "unknown_environment",
-        DiagnosticKind::MissingScenario => "missing_scenario",
-        DiagnosticKind::MissingScenarioStep => "missing_scenario_step",
-        DiagnosticKind::MissingMultipartFile => "missing_multipart_file",
-        DiagnosticKind::ParseWarning => "parse_warning",
     }
 }
 

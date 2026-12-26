@@ -43,7 +43,7 @@ node examples/shop/server.mjs
 그런 다음 다른 터미널에서 실행하세요:
 
 ```bash
-# 호환성 사전 검사 (지원되지 않는 스크립트를 조용히 건너뛰지 않고 파일·줄 번호로 보고)
+# 예제 시나리오 호환성 사전 검사 (지원되지 않는 스크립트를 조용히 건너뛰지 않고 파일·줄 번호로 보고)
 brunt check examples/shop --scenario checkout
 
 # 단건 요청 전송 및 요청/응답 상세·단계별 타이밍 확인
@@ -52,25 +52,31 @@ brunt send examples/shop/auth/login.yml --env local
 # 예제의 멀티스텝 시나리오 부하 테스트
 brunt load examples/shop --scenario checkout
 
-# URL 또는 curl 명령어로 즉시 전송·부하 테스트
-brunt send https://httpbin.org/get
+# 데모 서버를 대상으로 curl 명령어에서 바로 부하 테스트
 brunt load 'curl -H "Authorization: Bearer demo-token" http://127.0.0.1:8080/orders' -c 20 -d 15s
+
+# 고정 도착률 부하 테스트 (CO 보정 기본 활성, 최대 20 VU)
+brunt load examples/shop --scenario checkout --rate 50 -c 20 -d 10s
+
+# 라이브 TUI/텍스트 요약을 유지하면서 JSON 기준선 파일 저장
+brunt load examples/shop --scenario checkout -o main.json
+
+# 기준선 대비 CI 회귀 검증
+brunt load examples/shop --scenario checkout --baseline main.json -o now.json --fail-if 'p99 > +20%' --fail-if 'error_rate > 1%'
+brunt compare main.json now.json
+```
+
+### 내 컬렉션에서의 일반적인 사용법
+
+```bash
+# 컬렉션 파일 없이 임의의 URL 단건 전송
+brunt send https://httpbin.org/get
 
 # 단일 OpenCollection YAML 또는 컬렉션 디렉터리 부하 테스트
 brunt load users/list.yml -c 50 -d 30s
 
-# brunt.yml에 정의된 멀티스텝 시나리오 부하 테스트
+# 원격 호스트를 명시적으로 허용해 부하 테스트 (안전상 기본 차단)
 brunt load --scenario checkout --allow-host staging.example.com
-
-# 고정 도착률 부하 테스트 (CO 보정 기본 활성, 최대 200 VU)
-brunt load users/list.yml --rate 500 -c 200 -d 30s
-
-# 라이브 TUI/텍스트 요약을 유지하면서 JSON 기준선 파일 저장
-brunt load --scenario checkout -o main.json
-
-# 기준선 대비 CI 회귀 검증
-brunt load --scenario checkout --baseline main.json -o now.json --fail-if 'p99 > +20%' --fail-if 'error_rate > 1%'
-brunt compare main.json now.json
 ```
 
 ### 라이브 TUI 단축키

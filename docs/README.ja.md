@@ -43,7 +43,7 @@ node examples/shop/server.mjs
 次に、別のターミナルで実行します：
 
 ```bash
-# コレクションやシナリオの事前チェック（非対応スクリプトを黙ってスキップせず行番号付きで報告）
+# サンプルシナリオの事前チェック（非対応スクリプトを黙ってスキップせず行番号付きで報告）
 brunt check examples/shop --scenario checkout
 
 # 単発リクエストを送信し、リクエスト/レスポンス詳細とフェーズ別タイミングを表示
@@ -52,25 +52,31 @@ brunt send examples/shop/auth/login.yml --env local
 # サンプルのマルチステップシナリオを負荷テスト
 brunt load examples/shop --scenario checkout
 
-# URL または curl コマンドから直接送信・負荷テスト
-brunt send https://httpbin.org/get
+# デモサーバーに対して curl コマンドから直接負荷テスト
 brunt load 'curl -H "Authorization: Bearer demo-token" http://127.0.0.1:8080/orders' -c 20 -d 15s
+
+# 固定到着レート（CO補正デフォルト有効、最大20 VU）
+brunt load examples/shop --scenario checkout --rate 50 -c 20 -d 10s
+
+# ライブTUIやテキスト要約を保ちつつJSONベースラインを保存
+brunt load examples/shop --scenario checkout -o main.json
+
+# ベースライン比較とCIしきい値ゲート
+brunt load examples/shop --scenario checkout --baseline main.json -o now.json --fail-if 'p99 > +20%' --fail-if 'error_rate > 1%'
+brunt compare main.json now.json
+```
+
+### 自分のコレクションでの一般的な使い方
+
+```bash
+# コレクションなしで任意の URL を単発送信
+brunt send https://httpbin.org/get
 
 # 単一の OpenCollection YAML またはディレクトリを負荷テスト
 brunt load users/list.yml -c 50 -d 30s
 
-# brunt.yml に定義されたマルチステップシナリオを実行
+# リモートホストを明示的に許可して負荷テスト（安全のためデフォルトでは拒否）
 brunt load --scenario checkout --allow-host staging.example.com
-
-# 固定到着レート（CO補正デフォルト有効、最大200 VU）
-brunt load users/list.yml --rate 500 -c 200 -d 30s
-
-# ライブTUIやテキスト要約を保ちつつJSONベースラインを保存
-brunt load --scenario checkout -o main.json
-
-# ベースライン比較とCIしきい値ゲート
-brunt load --scenario checkout --baseline main.json -o now.json --fail-if 'p99 > +20%' --fail-if 'error_rate > 1%'
-brunt compare main.json now.json
 ```
 
 ### ライブTUI操作

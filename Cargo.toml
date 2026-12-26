@@ -17,7 +17,6 @@ edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/clairebennett0822/brunt"
-homepage = "https://github.com/clairebennett0822/brunt"
 keywords = ["http", "load-testing", "benchmark", "bruno", "cli"]
 categories = ["command-line-utilities", "development-tools::testing", "network-programming"]
 
@@ -31,6 +30,7 @@ brunt-report = { path = "crates/brunt-report" }
 brunt-tui = { path = "crates/brunt-tui" }
 
 bytes = "1"
+clap = { version = "4", features = ["derive"] }
 cookie_store = { version = "0.22", default-features = false }
 hdrhistogram = { version = "7", default-features = false }
 http = "1"

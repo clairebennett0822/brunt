@@ -1,0 +1,9 @@
+name: local
+variables:
+  - name: baseUrl
+    value: http://127.0.0.1:8080
+  - name: demoUser
+    value: alice
+  - name: demoPassword
+    value: demo-password
+    secret: true

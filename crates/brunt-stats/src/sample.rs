@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::ErrorKind;
@@ -13,6 +14,8 @@ const MAX_BODY_BYTES: usize = 16 * 1024;
 pub struct FailureSample {
     /// Time since the start of the test.
     pub at: Duration,
+    /// Position of the failed step in the plan.
+    pub step: usize,
     pub kind: ErrorKind,
     pub message: String,
     pub request: RequestSample,
@@ -89,10 +92,12 @@ impl fmt::Display for BodySample {
 /// Redaction covers credentials in headers, URLs, and JSON or form bodies,
 /// recognized by name. A secret under an unsuspicious name is only detected if
 /// it is passed to [`push_with_secrets`](Self::push_with_secrets).
+///
+/// Cloning is cheap, because clones share the samples.
 #[derive(Debug, Clone)]
 pub struct FailureSamples {
     /// Ordered by [`FailureSample::at`].
-    samples: VecDeque<FailureSample>,
+    samples: VecDeque<Arc<FailureSample>>,
     capacity: usize,
     redact: bool,
 }
@@ -129,7 +134,7 @@ impl FailureSamples {
             sample.redact(secrets);
         }
         let position = self.samples.partition_point(|held| held.at <= sample.at);
-        self.samples.insert(position, sample);
+        self.samples.insert(position, Arc::new(sample));
         self.drop_oldest();
     }
 
@@ -137,7 +142,7 @@ impl FailureSamples {
     pub fn merge(&mut self, other: &mut Self) {
         for mut sample in other.samples.drain(..) {
             if self.redact && !other.redact {
-                sample.redact(&[]);
+                Arc::make_mut(&mut sample).redact(&[]);
             }
             self.samples.push_back(sample);
         }
@@ -149,7 +154,7 @@ impl FailureSamples {
 
     /// Samples from oldest to newest.
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &FailureSample> + ExactSizeIterator {
-        self.samples.iter()
+        self.samples.iter().map(|sample| &**sample)
     }
 
     fn drop_oldest(&mut self) {
@@ -160,16 +165,34 @@ impl FailureSamples {
 
 impl FailureSample {
     fn redact(&mut self, secrets: &[&str]) {
-        // Names go first: a short secret could otherwise garble them.
-        let redact_text = |text: &str| redact_values(&redact_url(text), secrets, false);
         // Messages can quote URLs, for example of a failed redirect.
-        self.message = redact_text(&self.message);
-        self.request.url = redact_text(&self.request.url);
-        redact_message(&mut self.request.headers, &mut self.request.body, secrets);
+        self.message = redact_text(&self.message, secrets);
+        self.request.redact(secrets);
         if let Some(response) = &mut self.response {
-            redact_message(&mut response.headers, &mut response.body, secrets);
+            response.redact(secrets);
         }
     }
+}
+
+impl RequestSample {
+    /// Removes credentials like [`FailureSamples::push_with_secrets`].
+    pub fn redact(&mut self, secrets: &[&str]) {
+        self.url = redact_text(&self.url, secrets);
+        redact_message(&mut self.headers, &mut self.body, secrets);
+    }
+}
+
+impl ResponseSample {
+    /// Removes credentials like [`FailureSamples::push_with_secrets`].
+    pub fn redact(&mut self, secrets: &[&str]) {
+        redact_message(&mut self.headers, &mut self.body, secrets);
+    }
+}
+
+/// Removes credentials from a text that may quote URLs.
+pub fn redact_text(text: &str, secrets: &[&str]) -> String {
+    // Names go first: a short secret could otherwise garble them.
+    redact_values(&redact_url(text), secrets, false)
 }
 
 fn redact_message(headers: &mut [(String, String)], body: &mut BodySample, secrets: &[&str]) {
@@ -191,6 +214,7 @@ mod tests {
     fn sample(at: u64) -> FailureSample {
         FailureSample {
             at: Duration::from_secs(at),
+            step: 0,
             kind: ErrorKind::HttpStatus,
             message: "HTTP 401 from https://api.test/?token=s3cret".into(),
             request: RequestSample {

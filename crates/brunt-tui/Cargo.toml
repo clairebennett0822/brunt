@@ -8,7 +8,16 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+brunt-engine.workspace = true
 brunt-stats.workspace = true
+ratatui.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+brunt-collection.workspace = true
+brunt-plan.workspace = true
+insta.workspace = true
+tokio = { workspace = true, features = ["io-util", "rt-multi-thread"] }
 
 [lints]
 workspace = true

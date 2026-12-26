@@ -668,6 +668,7 @@ mod tests {
         let mut failures = FailureSamples::new(4);
         failures.push(FailureSample {
             at: Duration::from_millis(1_250),
+            step: 0,
             kind: ErrorKind::HttpStatus,
             message: "HTTP 500".to_owned(),
             request: RequestSample {

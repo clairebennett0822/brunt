@@ -70,6 +70,22 @@ impl Stats {
         }
     }
 
+    /// Returns what was recorded since `earlier`, a previous copy of this.
+    pub fn since(&self, earlier: &Self) -> Self {
+        let mut latency = self.latency.clone();
+        latency
+            .subtract(&earlier.latency)
+            .expect("counts never decrease");
+        let mut errors = self.errors.clone();
+        for (kind, count) in &earlier.errors {
+            if let Some(total) = errors.get_mut(kind) {
+                *total -= count;
+            }
+        }
+        errors.retain(|_, count| *count > 0);
+        Self { latency, errors }
+    }
+
     pub fn counts(&self) -> SummaryCounts {
         SummaryCounts {
             ok: self.latency.len(),
@@ -175,6 +191,24 @@ mod tests {
             assert_eq!(worker.counts(), SummaryCounts::default());
         }
         assert_eq!(merged, single);
+    }
+
+    #[test]
+    fn since_contains_only_what_was_added() {
+        let mut stats = Stats::default();
+        stats.record_success(Duration::from_secs(9));
+        stats.record_failure(ErrorKind::Timeout);
+        let earlier = stats.clone();
+        let nothing = stats.since(&earlier);
+        assert_eq!(nothing.counts(), SummaryCounts::default());
+        assert_eq!((nothing.max(), nothing.errors().count()), (None, 0));
+
+        stats.record_success(Duration::from_millis(5));
+        stats.record_failure(ErrorKind::Tls);
+        let added = stats.since(&earlier);
+        assert_close(added.max(), Duration::from_millis(5));
+        assert_eq!(added.counts(), SummaryCounts { ok: 1, failed: 1 });
+        assert_eq!(added.errors().collect::<Vec<_>>(), [(ErrorKind::Tls, 1)]);
     }
 
     #[test]

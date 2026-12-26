@@ -23,5 +23,7 @@ mod redact;
 mod sample;
 mod stats;
 
-pub use sample::{BodySample, FailureSample, FailureSamples, RequestSample, ResponseSample};
+pub use sample::{
+    BodySample, FailureSample, FailureSamples, RequestSample, ResponseSample, redact_text,
+};
 pub use stats::{ErrorKind, Stats, SummaryCounts};

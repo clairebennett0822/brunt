@@ -2,11 +2,12 @@
 
 mod support;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use brunt_engine::{EngineError, LoadConfig, LoadModel, LoadResult, LoadTest};
+use brunt_engine::{EngineError, LoadConfig, LoadModel, LoadResult, LoadTest, Phase};
 use brunt_plan::ExecutionPlan;
 use brunt_stats::ErrorKind;
 use support::server::{Received, Reply};
@@ -71,7 +72,13 @@ async fn users_are_isolated_and_setup_is_not_measured() {
         );
     }
     let requests: usize = seen.values().map(Vec::len).sum();
-    assert_eq!(result.summary().counts().ok, requests as u64);
+    // Each user may send one more request just as the test ends, which does not
+    // count. The four logins must not count either.
+    let ok = result.summary().counts().ok as usize;
+    assert!(
+        (requests - 4..=requests).contains(&ok),
+        "{ok} of {requests}"
+    );
     assert_eq!(result.steps.len(), 1);
 }
 
@@ -169,6 +176,8 @@ async fn classifies_failures_and_continues() {
             none
         ]
     );
+    let failed_steps: BTreeSet<_> = result.failures.iter().map(|f| f.step).collect();
+    assert_eq!(failed_steps, BTreeSet::from([0, 2, 4]));
     let messages: Vec<_> = result.failures.iter().map(|f| &*f.message).collect();
     for expected in ["HTTP 404", "closed", "request not sent: missing variable"] {
         assert!(
@@ -282,12 +291,128 @@ async fn stops_early_and_waits_for_requests_in_flight() {
         assert!(before > 0 && !run.is_finished());
         let stopping = Instant::now();
         run.stop();
+        assert_eq!(run.phase(), Phase::Finishing);
         let result = run.finish().await.unwrap();
         assert!(stopping.elapsed() < Duration::from_secs(2));
         assert!(result.summary().counts().ok > before);
         assert!(result.elapsed >= Duration::from_millis(200), "{result:?}");
         assert!(result.elapsed < Duration::from_secs(2), "{result:?}");
     }
+}
+
+/// Waits until `count` requests are in progress at the same time.
+async fn wait_for_busy(busy: &AtomicUsize, count: usize) {
+    let reached = async {
+        // Seen several times in a row, so that it is not a passing state.
+        let mut seen = 0;
+        while seen < 5 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let now = busy.load(Ordering::SeqCst);
+            seen = if now == count { seen + 1 } else { 0 };
+        }
+    };
+    let waited = tokio::time::timeout(Duration::from_secs(5), reached).await;
+    let now = busy.load(Ordering::SeqCst);
+    assert!(waited.is_ok(), "{now} instead of {count} busy users");
+}
+
+#[tokio::test]
+async fn the_number_of_users_can_change_during_the_test() {
+    // Counts users between /start and /end, which take most of the time.
+    let busy = Arc::new(AtomicUsize::new(0));
+    let logins = Arc::new(AtomicUsize::new(0));
+    let (counter, login_counter) = (Arc::clone(&busy), Arc::clone(&logins));
+    let url = start_server(move |request| {
+        match path(&request) {
+            "/login" => drop(login_counter.fetch_add(1, Ordering::SeqCst)),
+            "/start" => {
+                counter.fetch_add(1, Ordering::SeqCst);
+                return Reply::after(Duration::from_millis(100));
+            }
+            _ => drop(counter.fetch_sub(1, Ordering::SeqCst)),
+        }
+        Reply::ok()
+    })
+    .await;
+    let plan = plan(&url, &[("/login", "")], &[("/start", ""), ("/end", "")]);
+    let run = LoadTest::new(plan, concurrency(2, 60_000)).unwrap().start();
+
+    wait_for_busy(&busy, 2).await;
+    assert_eq!(run.phase(), Phase::Measuring);
+    assert_eq!(run.snapshot().warnings, [""; 0]);
+    run.set_vus(5);
+    wait_for_busy(&busy, 5).await;
+    assert_eq!(logins.load(Ordering::SeqCst), 5);
+    run.set_vus(0);
+    wait_for_busy(&busy, 1).await;
+    assert_eq!(run.vus(), 1);
+    run.stop();
+    let result = run.finish().await.unwrap();
+    assert!(result.warnings[0].contains("was changed"), "{result:?}");
+}
+
+#[tokio::test]
+async fn an_added_user_that_fails_its_setup_does_not_end_the_test() {
+    let url = start_server(|request| Reply {
+        status: if path(&request) == "/login" && request.index > 0 {
+            503
+        } else {
+            200
+        },
+        delay: Duration::from_millis(5),
+        ..Reply::ok()
+    })
+    .await;
+    let plan = plan(&url, &[("/login", "")], &[("/", "")]);
+    let run = LoadTest::new(plan, concurrency(1, 300)).unwrap().start();
+    while run.phase() == Phase::Setup {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    run.set_vus(2);
+    while run.vus() == 2 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let result = run.finish().await.unwrap();
+    assert!(result.warnings[0].contains("503"), "{result:?}");
+    assert!(result.summary().counts().ok > 0);
+}
+
+#[tokio::test]
+async fn replays_a_step_after_those_before_it() {
+    let url = start_server(|request| match path(&request) {
+        "/login" => Reply {
+            headers: "set-cookie: sid=1\r\n".into(),
+            ..Reply::ok()
+        },
+        "/create" => Reply {
+            body: r#"{"id":7}"#.into(),
+            ..Reply::ok()
+        },
+        "/item/7" if header(&request, "cookie") == Some("sid=1") => Reply {
+            status: 500,
+            headers: "x-token: abc\r\n".into(),
+            body: "broken".into(),
+            ..Reply::ok()
+        },
+        _ => panic!("unexpected request {}", request.head),
+    })
+    .await;
+    let create = set_variable("id", "res.body.id");
+    let steps = [("/create", &*create), ("/item/{{id}}", ""), ("/last", "")];
+    let test = LoadTest::new(plan(&url, &[("/login", "")], &steps), concurrency(1, 100)).unwrap();
+    let source = test.steps()[1].source_path().unwrap().to_owned();
+    let replay = test.replay(&source).await.unwrap();
+    let (kind, message) = replay.failure.unwrap();
+    assert_eq!(kind, ErrorKind::HttpStatus);
+    assert!(message.contains("500"), "{message}");
+    assert!(replay.request.url.ends_with("/item/7"));
+    let response = replay.response.unwrap();
+    assert_eq!(response.body.as_str(), "broken");
+    let token = ("x-token".to_owned(), "[REDACTED]".to_owned());
+    assert!(response.headers.contains(&token), "{response:?}");
+
+    let err = test.replay("other.yml".as_ref()).await.unwrap_err();
+    assert!(matches!(err, EngineError::UnknownStep(_)), "{err}");
 }
 
 #[tokio::test]

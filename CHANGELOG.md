@@ -29,5 +29,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Structured JSON reports, baseline diffing, and `--fail-if` CI gates with deterministic exit codes (`0`, `1`, `2`).
 - **Examples, benchmarks, and release tooling**:
   - Runnable multi-step example collection with a demo server in `examples/shop/`.
+  - Script that records the README demo with VHS (`docs/assets/demo.tape`).
   - Reproducible benchmark harness (`scripts/bench.sh`) and documented results against `oha` and `wrk` (`docs/benchmarks.md`).
   - Cross-platform CI (`ubuntu-latest`, `macos-latest`, `windows-latest`, MSRV 1.85), release workflow, and Homebrew formula template.

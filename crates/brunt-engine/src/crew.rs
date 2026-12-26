@@ -67,7 +67,7 @@ async fn run_with(shared: &Arc<Shared>, users: Vec<VirtualUser>) -> Result<(), E
     };
     let watch_health = async {
         tokio::time::sleep_until(timeline.measure.into()).await;
-        shared.health.watch().await;
+        shared.health.watch(&shared.timer).await;
     };
     // Returning drops the crew, which aborts the remaining users on an error.
     tokio::select! {
@@ -210,7 +210,7 @@ impl Worker<'_> {
             tokio::select! {
                 biased;
                 () = self.shared.wait_for_stop() => return None,
-                () = tokio::time::sleep_until(due.into()) => None,
+                () = self.shared.timer.sleep_until(due) => None,
             }
         } else {
             Some(due)

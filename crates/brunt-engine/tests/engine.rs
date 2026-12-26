@@ -190,7 +190,12 @@ async fn connection_failures_are_results() {
         .await
         .unwrap();
     let errors: Vec<_> = result.summary().errors().collect();
-    assert_eq!(errors, [(ErrorKind::Connect, 10)]);
+    // Ten are due, but Windows tries to connect for two seconds, which keeps the
+    // five users from sending more.
+    assert!(
+        matches!(*errors, [(ErrorKind::Connect, 5..=10)]),
+        "{errors:?}"
+    );
 }
 
 #[tokio::test]

@@ -1,8 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use brunt_report::{LoadModelReport, LoadReport};
 use wiremock::matchers::{body_string, header, method, path};
@@ -183,6 +182,74 @@ async fn loads_urls_curl_commands_and_directories() {
 }
 
 #[tokio::test]
+async fn secrets_of_inline_requests_are_not_reported() {
+    let server = MockServer::start().await;
+    // Fails, so that the report also has samples.
+    Mock::given(path("/v1"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let address = server.address();
+    let url = format!("http://{address}/v1?page=2&api_key=hidden1&token=hidden2");
+    let curl = format!(
+        "curl\n -H 'Authorization: Bearer hidden3' -H 'Cookie: sid=hidden4' \\\n \
+         -d '{{\"password\":\"hidden5\"}}' '{url}'"
+    );
+    let basic = format!("curl -u bob:hidden6 http://{address}/v1");
+    let dir = TempDir::new();
+    let shown = format!("http://{address}/v1?page=2&api_key=[REDACTED]&token=[REDACTED]");
+    for (target, name) in [
+        (&url, format!("GET {shown}")),
+        (&curl, format!("POST {shown}")),
+        (&basic, format!("GET http://{address}/v1")),
+    ] {
+        for format in [&["--json"][..], &[]] {
+            let args = [&[target, "-c", "1", "-d", "50ms"], format].concat();
+            let output = load(&dir.0, &args);
+            assert_eq!(output.status.code(), Some(0), "{output:?}");
+            let text = stdout(&output) + &stderr(&output);
+            assert!(!text.contains("hidden"), "{text}");
+            assert!(text.contains(&name), "no {name} in {text}");
+            if !format.is_empty() {
+                let report = report(&output);
+                assert_eq!(report.config.target, name);
+                assert_eq!(report.steps[0].name, name);
+                assert!(!report.failure_samples.is_empty());
+            }
+        }
+    }
+    // These cannot be sent, and the message quotes them.
+    for invalid in [
+        "http://alice:hidden@localhost/",
+        "curl 'http://[/?token=hidden'",
+    ] {
+        let output = load(&dir.0, &[invalid]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(!stderr(&output).contains("hidden"), "{output:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_rate_does_not_inherit_users_meant_for_fixed_concurrency() {
+    let (server, dir) = shop().await;
+    let base = format!("base={}", server.uri());
+    let common = ["--scenario", "checkout", "--var", &base, "--json"];
+    let max_vus = |options: &[&str]| {
+        let output = load(&dir.0, &[&common, options].concat());
+        match report(&output).config.load_model {
+            LoadModelReport::FixedRate { max_vus, .. } => max_vus,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(max_vus(&["--rate", "50"]), 100);
+    assert_eq!(max_vus(&["--rate", "50", "-c", "7"]), 7);
+    let file = dir.0.join("brunt.yml");
+    let config = fs::read_to_string(&file).unwrap();
+    fs::write(&file, config.replace("vus: 3", "vus: 3, rate: 20")).unwrap();
+    assert_eq!(max_vus(&["--rate", "50"]), 3);
+}
+
+#[tokio::test]
 async fn mistakes_are_reported_before_anything_is_sent() {
     let (server, dir) = shop().await;
     let uri = server.uri();
@@ -217,12 +284,12 @@ async fn an_interrupt_ends_the_test_with_a_report() {
         .await;
     let child = brunt()
         .args(["load", &server.uri(), "-d", "1h", "--json"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     while server.received_requests().await.unwrap().is_empty() {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     let killed = Command::new("kill")
         .args(["-INT", &child.id().to_string()])

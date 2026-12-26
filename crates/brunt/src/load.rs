@@ -19,7 +19,8 @@ use tokio::runtime::Runtime;
 
 use crate::check::detect_legacy_bru_message;
 use crate::cli::LoadArgs;
-use crate::send::is_http_url;
+use crate::redact::Redactor;
+use crate::send::{is_curl_command, is_http_url};
 
 const DEFAULT_VUS: usize = 10;
 /// A fixed rate needs a free virtual user whenever a request is due.
@@ -49,14 +50,15 @@ fn try_run(args: &LoadArgs) -> Result<u8, String> {
     let rules = threshold_rules(args, &plan, &mut warnings)?;
     let config = load_config(args, &plan);
     let environment = plan.env_name.clone();
+    let target = display_target(args, &plan);
     let test = LoadTest::new(plan, config.clone()).map_err(|err| err.to_string())?;
     let runtime = Runtime::new().map_err(|err| format!("could not start: {err}"))?;
     for warning in &warnings {
         eprintln!("warning: {warning}");
     }
 
-    let result = execute(args, test, &config, &runtime)?;
-    let report = build_report(args, environment, &config, &result);
+    let result = execute(args, &target, test, &config, &runtime)?;
+    let report = build_report(args, target, environment, &config, &result);
     let thresholds =
         evaluate_thresholds(&rules, &report, baseline.as_ref()).map_err(|err| err.to_string())?;
     let code = if rules.is_empty() {
@@ -92,18 +94,13 @@ fn try_run(args: &LoadArgs) -> Result<u8, String> {
 /// Runs the test, with the dashboard if there is a terminal for it.
 fn execute(
     args: &LoadArgs,
+    target: &str,
     test: LoadTest,
     config: &LoadConfig,
     runtime: &Runtime,
 ) -> Result<LoadResult, String> {
-    let title = args
-        .scenario
-        .as_ref()
-        .or(args.target.as_ref())
-        .cloned()
-        .unwrap_or_default();
-    // Some CI systems provide a terminal although nobody is watching.
-    let interactive = !args.json && env::var_os("CI").is_none() && brunt_tui::is_available();
+    let title = args.scenario.as_deref().unwrap_or(target).to_owned();
+    let interactive = !args.json && !is_ci() && brunt_tui::is_available();
     let handle = {
         let _guard = runtime.enter();
         test.start()
@@ -123,6 +120,11 @@ fn execute(
     runtime
         .block_on(handle.finish())
         .map_err(|err| err.to_string())
+}
+
+/// Some CI systems provide a terminal although nobody is watching.
+fn is_ci() -> bool {
+    env::var("CI").is_ok_and(|value| !matches!(&*value, "" | "0" | "false"))
 }
 
 /// Waits for the end of the test, which the first Ctrl-C brings forward.
@@ -160,11 +162,17 @@ fn reload(args: &LoadArgs, config: &LoadConfig) -> Option<Reload> {
 
 /// Whether `target` describes the request itself instead of naming a file.
 fn is_inline(target: &str) -> bool {
-    is_http_url(target.trim()) || is_curl(target)
+    is_http_url(target.trim()) || is_curl_command(target.trim())
 }
 
-fn is_curl(target: &str) -> bool {
-    target.trim_start().starts_with("curl ")
+/// What the dashboard and the report call the target. An inline request goes by
+/// its redacted name, because the rest of a `curl` command can contain secrets.
+fn display_target(args: &LoadArgs, plan: &ExecutionPlan) -> String {
+    let target = args.target.as_deref().unwrap_or(".");
+    match plan.steps.first() {
+        Some(step) if is_inline(target) => step.name().to_owned(),
+        _ => target.to_owned(),
+    }
 }
 
 /// Also returns warnings that are not part of the plan.
@@ -185,16 +193,22 @@ fn build_plan(args: &LoadArgs) -> Result<(ExecutionPlan, Vec<String>), String> {
     }
 
     if is_inline(target) {
-        let (request, warnings) = if is_curl(target) {
-            let parsed = parse_curl(target).map_err(|err| err.to_string())?;
+        let redactor = Redactor::new(true, Vec::new());
+        let redact = |message: String| redactor.redact_text(&message);
+        let (mut request, warnings) = if is_curl_command(target) {
+            let parsed = parse_curl(target).map_err(|err| redact(err.to_string()))?;
             (parsed.request, parsed.warnings)
         } else {
             let request = RequestSpec::new(target, HttpMethod::Get, target);
             (request, Vec::new())
         };
-        let plan = compile_request(&request, None, &options).map_err(|err| err.to_string())?;
-        let warnings = warnings.iter().map(ToString::to_string).collect();
-        return Ok((plan, warnings));
+        // The name ends up in reports, which are often saved and shared.
+        let url = redactor.redact_url(&request.url);
+        request.name = format!("{} {url}", request.method);
+        let plan =
+            compile_request(&request, None, &options).map_err(|err| redact(err.to_string()))?;
+        let warnings = warnings.iter().map(|warning| redact(warning.to_string()));
+        return Ok((plan, warnings.collect()));
     }
 
     if !path.exists() {
@@ -250,14 +264,18 @@ fn threshold_rules(
 /// Options take precedence over the scenario.
 fn load_config(args: &LoadArgs, plan: &ExecutionPlan) -> LoadConfig {
     let profile = plan.load.clone().unwrap_or_default();
-    let vus = args.vus.or(profile.vus);
     let model = match args.rate.or(profile.rate) {
         Some(rps) => LoadModel::FixedRate {
             rps,
-            max_vus: vus.unwrap_or(DEFAULT_MAX_VUS),
+            // The users of a scenario with fixed concurrency are not a limit
+            // that was chosen for a rate.
+            max_vus: args
+                .vus
+                .or_else(|| profile.rate.and(profile.vus))
+                .unwrap_or(DEFAULT_MAX_VUS),
         },
         None => LoadModel::FixedConcurrency {
-            vus: vus.unwrap_or(DEFAULT_VUS),
+            vus: args.vus.or(profile.vus).unwrap_or(DEFAULT_VUS),
         },
     };
     let duration = args.duration.or(profile.duration);
@@ -269,13 +287,14 @@ fn load_config(args: &LoadArgs, plan: &ExecutionPlan) -> LoadConfig {
 
 fn build_report(
     args: &LoadArgs,
+    target: String,
     environment: Option<String>,
     config: &LoadConfig,
     result: &LoadResult,
 ) -> LoadReport {
     let millis = |time: Duration| u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
     let run = RunConfigReport {
-        target: args.target.clone().unwrap_or_else(|| ".".into()),
+        target,
         scenario: args.scenario.clone(),
         environment,
         load_model: match config.model {

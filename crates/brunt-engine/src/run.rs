@@ -13,6 +13,7 @@ use crate::crew;
 use crate::health::Health;
 use crate::load_test::LoadTest;
 use crate::schedule::{Arrivals, Timeline};
+use crate::timer::Timer;
 use crate::{EngineError, LoadConfig, LoadModel};
 
 /// Virtual users that run their setup at the same time. A login endpoint
@@ -182,6 +183,7 @@ pub(crate) struct Shared {
     /// Each virtual user records into one of a few shards. One per user would
     /// take a lot of memory, and a single one would be fought over.
     shards: Vec<Mutex<Shard>>,
+    pub timer: Timer,
     pub health: Health,
     pub warnings: Mutex<Vec<String>>,
     pub succeeded: AtomicBool,
@@ -215,6 +217,7 @@ impl Shared {
             setups: Semaphore::new(PARALLEL_SETUPS),
             next_iteration: AtomicU64::new(0),
             shards,
+            timer: Timer::new(),
             health: Health::default(),
             warnings: Mutex::new(Vec::new()),
             succeeded: AtomicBool::new(false),

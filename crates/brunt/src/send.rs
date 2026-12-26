@@ -252,7 +252,7 @@ fn build_plan(
         .ok_or_else(|| "missing target (provide a request file, URL, or `--curl`)".to_owned())?;
 
     let trimmed = target.trim();
-    if trimmed.starts_with("curl ") || trimmed.starts_with("curl\t") {
+    if is_curl_command(trimmed) {
         return build_from_curl(trimmed, args, options);
     }
 
@@ -334,6 +334,13 @@ fn apply_cli_overrides(spec: &mut RequestSpec, args: &SendArgs) -> Result<(), St
         };
     }
     Ok(())
+}
+
+/// Whether `s` is a command such as `curl https://example.com`, also if it was
+/// pasted with a line break after `curl`.
+pub fn is_curl_command(s: &str) -> bool {
+    s.strip_prefix("curl")
+        .is_some_and(|rest| rest.starts_with(char::is_whitespace))
 }
 
 pub fn is_http_url(s: &str) -> bool {

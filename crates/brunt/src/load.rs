@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use brunt_collection::{HttpMethod, RequestSpec, load_collection, load_request_file, parse_curl};
 use brunt_engine::{LoadConfig, LoadHandle, LoadModel, LoadResult, LoadTest};
+use brunt_http::HttpVersion;
 use brunt_plan::{
     ExecutionPlan, PlanOptions, compile_collection, compile_loaded_request, compile_request,
     compile_scenario,
@@ -38,6 +39,7 @@ pub fn run(args: LoadArgs) -> ExitCode {
 }
 
 fn try_run(args: &LoadArgs) -> Result<u8, String> {
+    validate_args(args)?;
     let (plan, mut warnings) = build_plan(args)?;
     warnings.extend(plan.warnings.iter().map(ToString::to_string));
     // Everything that can be wrong is checked before the first request.
@@ -59,6 +61,11 @@ fn try_run(args: &LoadArgs) -> Result<u8, String> {
 
     let result = execute(args, &target, test, &config, &runtime)?;
     let report = build_report(args, target, environment, &config, &result);
+    if let Some(output_path) = &args.output {
+        report
+            .write_json_file(output_path)
+            .map_err(|err| err.to_string())?;
+    }
     let thresholds =
         evaluate_thresholds(&rules, &report, baseline.as_ref()).map_err(|err| err.to_string())?;
     let code = if rules.is_empty() {
@@ -193,7 +200,7 @@ fn build_plan(args: &LoadArgs) -> Result<(ExecutionPlan, Vec<String>), String> {
     }
 
     if is_inline(target) {
-        let redactor = Redactor::new(true, Vec::new());
+        let redactor = Redactor::new(!args.show_secrets, Vec::new());
         let redact = |message: String| redactor.redact_text(&message);
         let (mut request, warnings) = if is_curl_command(target) {
             let parsed = parse_curl(target).map_err(|err| redact(err.to_string()))?;
@@ -205,8 +212,9 @@ fn build_plan(args: &LoadArgs) -> Result<(ExecutionPlan, Vec<String>), String> {
         // The name ends up in reports, which are often saved and shared.
         let url = redactor.redact_url(&request.url);
         request.name = format!("{} {url}", request.method);
-        let plan =
+        let mut plan =
             compile_request(&request, None, &options).map_err(|err| redact(err.to_string()))?;
+        apply_step_overrides(&mut plan, args);
         let warnings = warnings.iter().map(|warning| redact(warning.to_string()));
         return Ok((plan, warnings.collect()));
     }
@@ -227,7 +235,48 @@ fn build_plan(args: &LoadArgs) -> Result<(ExecutionPlan, Vec<String>), String> {
         let request = load_request_file(path).map_err(|err| err.to_string())?;
         compile_loaded_request(&request, &options)
     };
-    Ok((plan.map_err(|err| err.to_string())?, Vec::new()))
+    let mut plan = plan.map_err(|err| err.to_string())?;
+    apply_step_overrides(&mut plan, args);
+    Ok((plan, Vec::new()))
+}
+
+fn validate_args(args: &LoadArgs) -> Result<(), String> {
+    if args.timeout.is_some_and(|d| d.is_zero()) {
+        return Err("`--timeout` must be greater than zero".into());
+    }
+    if args.connect_timeout.is_some_and(|d| d.is_zero()) {
+        return Err("`--connect-timeout` must be greater than zero".into());
+    }
+    if let Some(output_path) = &args.output {
+        if output_path.is_dir() {
+            return Err(format!(
+                "`--output` path `{}` is a directory",
+                output_path.display()
+            ));
+        }
+        if let Some(parent) = output_path.parent() {
+            if !parent.as_os_str().is_empty() && !parent.is_dir() {
+                return Err(format!(
+                    "parent directory `{}` for `--output` does not exist",
+                    parent.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Explicit CLI transport flags take precedence over per-request YAML settings.
+fn apply_step_overrides(plan: &mut ExecutionPlan, args: &LoadArgs) {
+    for step in plan.setup.iter_mut().chain(plan.steps.iter_mut()) {
+        if args.timeout.is_some() {
+            step.spec.settings.timeout_ms = None;
+        }
+        if args.max_redirects.is_some() {
+            step.spec.settings.follow_redirects = None;
+            step.spec.settings.max_redirects = None;
+        }
+    }
 }
 
 /// Rules from the command line and from the scenario.
@@ -281,6 +330,24 @@ fn load_config(args: &LoadArgs, plan: &ExecutionPlan) -> LoadConfig {
     let duration = args.duration.or(profile.duration);
     let mut config = LoadConfig::new(model, duration.unwrap_or(DEFAULT_DURATION));
     config.warmup = args.warmup.or(profile.warmup).unwrap_or_default();
+    config.correct_coordinated_omission = !args.no_coordinated_omission;
+    config.redact = !args.show_secrets;
+    config.client.version = if args.http1 {
+        HttpVersion::Http1
+    } else if args.http2 {
+        HttpVersion::Http2
+    } else {
+        HttpVersion::Auto
+    };
+    if let Some(timeout) = args.timeout {
+        config.client.timeout = timeout;
+    }
+    if let Some(connect_timeout) = args.connect_timeout {
+        config.client.connect_timeout = connect_timeout;
+    }
+    if let Some(max_redirects) = args.max_redirects {
+        config.client.max_redirects = max_redirects;
+    }
     config.client.allow_hosts = Some(args.allow_hosts.clone());
     config
 }

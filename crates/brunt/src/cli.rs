@@ -148,6 +148,38 @@ pub struct LoadArgs {
     #[arg(long = "allow-host")]
     pub allow_hosts: Vec<String>,
 
+    /// Overall request timeout, overriding per-request YAML settings (e.g. `5s`, `500ms`)
+    #[arg(long, value_parser = parse_duration_arg)]
+    pub timeout: Option<Duration>,
+
+    /// TCP + TLS connection timeout (e.g. `3s`, `500ms`)
+    #[arg(long, value_parser = parse_duration_arg)]
+    pub connect_timeout: Option<Duration>,
+
+    /// Maximum redirects to follow, overriding per-request YAML settings (`0` disables redirects)
+    #[arg(long)]
+    pub max_redirects: Option<usize>,
+
+    /// Force HTTP/1.1
+    #[arg(long, conflicts_with = "http2")]
+    pub http1: bool,
+
+    /// Force HTTP/2 (uses prior knowledge on plain HTTP)
+    #[arg(long, conflicts_with = "http1")]
+    pub http2: bool,
+
+    /// Disable coordinated omission correction for fixed-rate runs
+    #[arg(long)]
+    pub no_coordinated_omission: bool,
+
+    /// Keep sensitive headers, tokens, query params, and bodies unredacted in output and samples
+    #[arg(long)]
+    pub show_secrets: bool,
+
+    /// Write the structured JSON report to a file while keeping normal stdout / TUI output
+    #[arg(short = 'o', long, value_name = "PATH")]
+    pub output: Option<PathBuf>,
+
     /// Baseline JSON report for regression comparison
     #[arg(long)]
     pub baseline: Option<PathBuf>,

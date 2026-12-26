@@ -1,0 +1,311 @@
+use std::env;
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use brunt_collection::{HttpMethod, RequestSpec, load_collection, load_request_file, parse_curl};
+use brunt_engine::{LoadConfig, LoadHandle, LoadModel, LoadResult, LoadTest};
+use brunt_plan::{
+    ExecutionPlan, PlanOptions, compile_collection, compile_loaded_request, compile_request,
+    compile_scenario,
+};
+use brunt_report::{
+    EXIT_OK, EXIT_USAGE_ERROR, LoadModelReport, LoadReport, RunConfigReport, ThresholdExpr,
+    compare_reports, evaluate_thresholds, format_comparison_text, format_text_report,
+    format_threshold_report,
+};
+use brunt_tui::{Options, Reload};
+use tokio::runtime::Runtime;
+
+use crate::check::detect_legacy_bru_message;
+use crate::cli::LoadArgs;
+use crate::send::is_http_url;
+
+const DEFAULT_VUS: usize = 10;
+/// A fixed rate needs a free virtual user whenever a request is due.
+const DEFAULT_MAX_VUS: usize = 100;
+const DEFAULT_DURATION: Duration = Duration::from_secs(30);
+
+pub fn run(args: LoadArgs) -> ExitCode {
+    match try_run(&args) {
+        Ok(code) => ExitCode::from(code),
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::from(EXIT_USAGE_ERROR)
+        }
+    }
+}
+
+fn try_run(args: &LoadArgs) -> Result<u8, String> {
+    let (plan, mut warnings) = build_plan(args)?;
+    warnings.extend(plan.warnings.iter().map(ToString::to_string));
+    // Everything that can be wrong is checked before the first request.
+    let baseline = args
+        .baseline
+        .as_ref()
+        .map(LoadReport::read_json_file)
+        .transpose()
+        .map_err(|err| err.to_string())?;
+    let rules = threshold_rules(args, &plan, &mut warnings)?;
+    let config = load_config(args, &plan);
+    let environment = plan.env_name.clone();
+    let test = LoadTest::new(plan, config.clone()).map_err(|err| err.to_string())?;
+    let runtime = Runtime::new().map_err(|err| format!("could not start: {err}"))?;
+    for warning in &warnings {
+        eprintln!("warning: {warning}");
+    }
+
+    let result = execute(args, test, &config, &runtime)?;
+    let report = build_report(args, environment, &config, &result);
+    let thresholds =
+        evaluate_thresholds(&rules, &report, baseline.as_ref()).map_err(|err| err.to_string())?;
+    let code = if rules.is_empty() {
+        EXIT_OK
+    } else {
+        thresholds.exit_code()
+    };
+
+    let verdict = match &baseline {
+        Some(baseline) => {
+            let mut comparison = compare_reports(baseline, &report);
+            if !rules.is_empty() {
+                comparison = comparison.with_thresholds(thresholds);
+            }
+            format_comparison_text(&comparison)
+        }
+        None => format_threshold_report(&thresholds),
+    };
+    if args.json {
+        // Only the report goes to stdout, so that it can be saved as a baseline.
+        let json = report.to_json_pretty().map_err(|err| err.to_string())?;
+        println!("{json}");
+        eprint!("{verdict}");
+    } else {
+        print!("{}", format_text_report(&report));
+        if !verdict.is_empty() {
+            print!("\n{verdict}");
+        }
+    }
+    Ok(code)
+}
+
+/// Runs the test, with the dashboard if there is a terminal for it.
+fn execute(
+    args: &LoadArgs,
+    test: LoadTest,
+    config: &LoadConfig,
+    runtime: &Runtime,
+) -> Result<LoadResult, String> {
+    let title = args
+        .scenario
+        .as_ref()
+        .or(args.target.as_ref())
+        .cloned()
+        .unwrap_or_default();
+    // Some CI systems provide a terminal although nobody is watching.
+    let interactive = !args.json && env::var_os("CI").is_none() && brunt_tui::is_available();
+    let handle = {
+        let _guard = runtime.enter();
+        test.start()
+    };
+    if interactive {
+        let options = Options {
+            title,
+            reload: reload(args, config),
+        };
+        brunt_tui::run(&handle, runtime.handle(), options)
+            .map_err(|err| format!("could not show the dashboard: {err}"))?;
+    } else {
+        let seconds = (config.warmup + config.duration).as_secs_f64();
+        eprintln!("Testing {title} for {seconds} s, press Ctrl-C to stop early");
+        runtime.block_on(stop_on_interrupt(&handle));
+    }
+    runtime
+        .block_on(handle.finish())
+        .map_err(|err| err.to_string())
+}
+
+/// Waits for the end of the test, which the first Ctrl-C brings forward.
+/// Another one ends the process without a report.
+async fn stop_on_interrupt(handle: &LoadHandle) {
+    let ended = async {
+        while !handle.is_finished() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::pin!(ended);
+    tokio::select! {
+        () = &mut ended => return,
+        Ok(()) = tokio::signal::ctrl_c() => {}
+    }
+    handle.stop();
+    eprintln!("Stopping, waiting for the last responses");
+    tokio::select! {
+        () = &mut ended => {}
+        Ok(()) = tokio::signal::ctrl_c() => std::process::exit(130),
+    }
+}
+
+/// Lets the dashboard send a request again after it was edited.
+fn reload(args: &LoadArgs, config: &LoadConfig) -> Option<Reload> {
+    if args.target.as_deref().is_some_and(is_inline) {
+        return None;
+    }
+    let (args, config) = (args.clone(), config.clone());
+    Some(Box::new(move || {
+        let (plan, _) = build_plan(&args)?;
+        LoadTest::new(plan, config.clone()).map_err(|err| err.to_string())
+    }))
+}
+
+/// Whether `target` describes the request itself instead of naming a file.
+fn is_inline(target: &str) -> bool {
+    is_http_url(target.trim()) || is_curl(target)
+}
+
+fn is_curl(target: &str) -> bool {
+    target.trim_start().starts_with("curl ")
+}
+
+/// Also returns warnings that are not part of the plan.
+fn build_plan(args: &LoadArgs) -> Result<(ExecutionPlan, Vec<String>), String> {
+    let mut options = PlanOptions::default();
+    if let Some(env) = &args.env {
+        options = options.with_env(env.clone());
+    }
+    for (name, value) in &args.vars {
+        options = options.with_var(name.clone(), value.clone());
+    }
+    let target = args.target.as_deref().unwrap_or(".").trim();
+    let path = Path::new(target);
+    if args.scenario.is_some() && !path.is_dir() {
+        return Err(format!(
+            "`--scenario` needs a collection directory, which `{target}` is not"
+        ));
+    }
+
+    if is_inline(target) {
+        let (request, warnings) = if is_curl(target) {
+            let parsed = parse_curl(target).map_err(|err| err.to_string())?;
+            (parsed.request, parsed.warnings)
+        } else {
+            let request = RequestSpec::new(target, HttpMethod::Get, target);
+            (request, Vec::new())
+        };
+        let plan = compile_request(&request, None, &options).map_err(|err| err.to_string())?;
+        let warnings = warnings.iter().map(ToString::to_string).collect();
+        return Ok((plan, warnings));
+    }
+
+    if !path.exists() {
+        return Err(format!("`{target}` does not exist"));
+    }
+    if let Some(message) = detect_legacy_bru_message(path) {
+        return Err(message);
+    }
+    let plan = if path.is_dir() {
+        let collection = load_collection(path).map_err(|err| err.to_string())?;
+        match &args.scenario {
+            Some(scenario) => compile_scenario(&collection, scenario, &options),
+            None => compile_collection(&collection, &options),
+        }
+    } else {
+        let request = load_request_file(path).map_err(|err| err.to_string())?;
+        compile_loaded_request(&request, &options)
+    };
+    Ok((plan.map_err(|err| err.to_string())?, Vec::new()))
+}
+
+/// Rules from the command line and from the scenario.
+fn threshold_rules(
+    args: &LoadArgs,
+    plan: &ExecutionPlan,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<ThresholdExpr>, String> {
+    let parse = |rule: &String| ThresholdExpr::parse(rule).map_err(|err| err.to_string());
+    let lacks_baseline = |rule: &ThresholdExpr| rule.requires_baseline() && args.baseline.is_none();
+    let mut rules = Vec::new();
+    for rule in &args.fail_if {
+        let rule = parse(rule)?;
+        if lacks_baseline(&rule) {
+            return Err(format!("`--fail-if '{}'` needs `--baseline`", rule.raw));
+        }
+        rules.push(rule);
+    }
+    for rule in &plan.fail_if {
+        let rule = parse(rule)?;
+        if lacks_baseline(&rule) {
+            // Not an error, or the first baseline could not be recorded.
+            warnings.push(format!(
+                "the rule `{}` of the scenario is not checked without `--baseline`",
+                rule.raw
+            ));
+        } else {
+            rules.push(rule);
+        }
+    }
+    Ok(rules)
+}
+
+/// Options take precedence over the scenario.
+fn load_config(args: &LoadArgs, plan: &ExecutionPlan) -> LoadConfig {
+    let profile = plan.load.clone().unwrap_or_default();
+    let vus = args.vus.or(profile.vus);
+    let model = match args.rate.or(profile.rate) {
+        Some(rps) => LoadModel::FixedRate {
+            rps,
+            max_vus: vus.unwrap_or(DEFAULT_MAX_VUS),
+        },
+        None => LoadModel::FixedConcurrency {
+            vus: vus.unwrap_or(DEFAULT_VUS),
+        },
+    };
+    let duration = args.duration.or(profile.duration);
+    let mut config = LoadConfig::new(model, duration.unwrap_or(DEFAULT_DURATION));
+    config.warmup = args.warmup.or(profile.warmup).unwrap_or_default();
+    config.client.allow_hosts = Some(args.allow_hosts.clone());
+    config
+}
+
+fn build_report(
+    args: &LoadArgs,
+    environment: Option<String>,
+    config: &LoadConfig,
+    result: &LoadResult,
+) -> LoadReport {
+    let millis = |time: Duration| u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
+    let run = RunConfigReport {
+        target: args.target.clone().unwrap_or_else(|| ".".into()),
+        scenario: args.scenario.clone(),
+        environment,
+        load_model: match config.model {
+            LoadModel::FixedConcurrency { vus } => LoadModelReport::FixedConcurrency { vus },
+            LoadModel::FixedRate { rps, max_vus } => LoadModelReport::FixedRate {
+                rps,
+                max_vus,
+                coordinated_omission_corrected: config.correct_coordinated_omission,
+            },
+        },
+        configured_duration_ms: millis(config.duration),
+        warmup_ms: millis(config.warmup),
+        elapsed_ms: millis(result.elapsed),
+    };
+    let steps: Vec<_> = result
+        .steps
+        .iter()
+        .map(|step| (&*step.name, &step.stats))
+        .collect();
+    let mut report = LoadReport::from_stats(run, &result.summary(), &steps)
+        .with_now_timestamp()
+        .with_failure_samples(&result.failures);
+    if let Some(warning) = &result.client_bottleneck {
+        report = report.with_client_bottleneck(warning.clone());
+    }
+    for warning in &result.warnings {
+        report = report.with_warning(warning.clone());
+    }
+    if result.elapsed < config.duration {
+        report = report.with_warning("the test was stopped before its configured end");
+    }
+    report
+}

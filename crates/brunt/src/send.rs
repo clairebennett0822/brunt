@@ -336,7 +336,7 @@ fn apply_cli_overrides(spec: &mut RequestSpec, args: &SendArgs) -> Result<(), St
     Ok(())
 }
 
-fn is_http_url(s: &str) -> bool {
+pub fn is_http_url(s: &str) -> bool {
     s.starts_with("http://") || s.starts_with("https://")
 }
 

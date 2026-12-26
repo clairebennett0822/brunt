@@ -18,7 +18,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use brunt_engine::{LoadHandle, LoadTest, Phase, Replay};
-use brunt_stats::SummaryCounts;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use tokio::runtime::Handle;
@@ -118,11 +117,4 @@ fn resend(
     let test = reload.ok_or("this request cannot be sent again")?()?;
     let path = PathBuf::from(path);
     Ok(runtime.spawn(async move { test.replay(&path).await.map_err(|err| err.to_string()) }))
-}
-
-/// Placeholder that the CLI uses until `brunt load` calls [`run`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DashboardHeader {
-    pub scenario: String,
-    pub counts: SummaryCounts,
 }

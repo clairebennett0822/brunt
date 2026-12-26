@@ -3,9 +3,9 @@
 #![allow(dead_code, reason = "each user of this file needs a part of it")]
 
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -23,7 +23,18 @@ pub struct Reply {
     /// Complete header lines, each ending with CRLF.
     pub headers: String,
     pub body: String,
+    /// Where to note when the request was served.
+    pub log: Option<Log>,
 }
+
+/// What really happened, because timers can be late.
+#[derive(Debug, Clone, Copy)]
+pub struct Served {
+    pub received: Instant,
+    pub replied: Instant,
+}
+
+pub type Log = Arc<Mutex<Vec<Served>>>;
 
 impl Reply {
     pub fn ok() -> Self {
@@ -32,6 +43,7 @@ impl Reply {
             status: 200,
             headers: String::new(),
             body: "ok".into(),
+            log: None,
         }
     }
 
@@ -75,6 +87,7 @@ where
                 return Ok(());
             }
         };
+        let received = Instant::now();
         let head = String::from_utf8_lossy(&buffer[..end]).into_owned();
         buffer.drain(..end);
         let reply = handler(Received {
@@ -82,27 +95,22 @@ where
             head,
         });
         if !reply.delay.is_zero() {
-            wait(reply.delay).await;
+            tokio::time::sleep(reply.delay).await;
         }
         let Reply {
             status,
             headers,
             body,
+            log,
             ..
         } = reply;
         let length = body.len();
         let message =
             format!("HTTP/1.1 {status} Test\r\ncontent-length: {length}\r\n{headers}\r\n{body}");
+        if let Some(log) = log {
+            let replied = Instant::now();
+            log.lock().unwrap().push(Served { received, replied });
+        }
         socket.write_all(message.as_bytes()).await?;
-    }
-}
-
-async fn wait(delay: Duration) {
-    if cfg!(windows) {
-        // Tokio's timers are up to 16 ms late there, unlike those of threads.
-        let waited = tokio::task::spawn_blocking(move || std::thread::sleep(delay)).await;
-        waited.expect("sleeping does not panic");
-    } else {
-        tokio::time::sleep(delay).await;
     }
 }

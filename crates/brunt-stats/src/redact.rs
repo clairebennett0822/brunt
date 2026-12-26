@@ -42,9 +42,9 @@ pub(crate) fn redact_header(name: &str, value: &str) -> String {
     }
 }
 
-/// Redacts query and fragment parameters of any URLs in `text`.
+/// Redacts credentials, query, and fragment parameters of any URLs in `text`.
 pub(crate) fn redact_url(text: &str) -> String {
-    redact_pairs(text, false)
+    redact_pairs(&redact_userinfo(text), false)
 }
 
 pub(crate) fn redact_body(content_type: &str, body: &str) -> String {
@@ -56,7 +56,7 @@ pub(crate) fn redact_body(content_type: &str, body: &str) -> String {
         && !body.contains(|c: char| c.is_whitespace() || c == '<');
     let is_form = content_type.starts_with("application/x-www-form-urlencoded");
     if !is_json && (is_form || looks_like_form) {
-        return redact_pairs(body, true);
+        return redact_pairs(&redact_userinfo(body), true);
     }
     let unsupported = content_type.starts_with("multipart/") || content_type.contains("xml");
     if unsupported && is_secret(body) {
@@ -64,6 +64,33 @@ pub(crate) fn redact_body(content_type: &str, body: &str) -> String {
     }
     // Text such as server-sent events can contain JSON too.
     redact_url(&redact_json(body))
+}
+
+/// Redacts everything between `://` and `@`, because the user name alone can
+/// be an access token. Also handles slashes escaped as in JSON (`:\/\/`).
+fn redact_userinfo(text: &str) -> String {
+    let ends_authority =
+        |c: char| c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#' | '"' | '\'' | '<' | '>');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(colon) = rest.find(':') {
+        let (before, after) = rest.split_at(colon + 1);
+        out.push_str(before);
+        rest = after;
+        for slashes in ["//", r"\/\/"] {
+            if let Some(authority) = after.strip_prefix(slashes) {
+                out.push_str(slashes);
+                rest = authority;
+                let end = authority.find(ends_authority).unwrap_or(authority.len());
+                if let Some(at) = authority[..end].rfind('@') {
+                    out.push_str(REDACTED);
+                    rest = &authority[at..];
+                }
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Redacts values of `name=value` pairs. In a form the whole text consists of
@@ -79,7 +106,9 @@ fn redact_pairs(text: &str, form: bool) -> String {
     loop {
         if at_name {
             let name = &rest[..rest.find(ends_name).unwrap_or(rest.len())];
-            let secret = is_secret(name) || matches!(name, "key" | "sig");
+            let secret = is_secret(name)
+                || name.eq_ignore_ascii_case("key")
+                || name.eq_ignore_ascii_case("sig");
             if let Some(value) = rest[name.len()..].strip_prefix('=').filter(|_| secret) {
                 out.push_str(name);
                 out.push('=');
@@ -205,6 +234,10 @@ mod tests {
         for (url, expected) in [
             ("/users?page=2&sort=asc", "/users?page=2&sort=asc"),
             ("/a?key=s3cret", "/a?key=[REDACTED]"),
+            (
+                "/a?KEY=s3cret&Sig=s3cret",
+                "/a?KEY=[REDACTED]&Sig=[REDACTED]",
+            ),
             ("/a?token&b=1", "/a?token&b=1"),
             (
                 "/a?next=/b?token=s3cret&c=1",
@@ -216,6 +249,57 @@ mod tests {
             ),
         ] {
             assert_eq!(redact_url(url), expected);
+        }
+    }
+
+    #[test]
+    fn url_credentials() {
+        for (text, expected) in [
+            (
+                "https://alice:s3cret@api.test:8443/login",
+                "https://[REDACTED]@api.test:8443/login",
+            ),
+            ("https://s3cret@api.test", "https://[REDACTED]@api.test"),
+            (
+                "https://a:s3@cret@api.test/",
+                "https://[REDACTED]@api.test/",
+            ),
+            (
+                "GET http://a:s3cret@x.test failed, then http://b:s3cret@y.test",
+                "GET http://[REDACTED]@x.test failed, then http://[REDACTED]@y.test",
+            ),
+            (
+                "/a?next=https://a:s3cret@x.test/&token=s3cret",
+                "/a?next=https://[REDACTED]@x.test/&token=[REDACTED]",
+            ),
+            // No credentials: ports, and `@` outside the authority.
+            ("http://api.test:80/@ann", "http://api.test:80/@ann"),
+            (
+                "http://api.test?email=ann@x.test",
+                "http://api.test?email=ann@x.test",
+            ),
+            ("mailto:ann@x.test", "mailto:ann@x.test"),
+        ] {
+            assert_eq!(redact_url(text), expected);
+        }
+        assert_eq!(
+            redact_header("Location", "https://a:s3cret@api.test/"),
+            "https://[REDACTED]@api.test/"
+        );
+        for (content_type, body) in [
+            ("application/json", r#"{"next":"https://a:s3cret@x.test/"}"#),
+            (
+                "application/json",
+                r#"{"next":"https:\/\/a:s3cret@x.test\/"}"#,
+            ),
+            (
+                "application/x-www-form-urlencoded",
+                "next=https://a:s3cret@x.test/",
+            ),
+            ("text/plain", "see https://a:s3cret@x.test/"),
+        ] {
+            let redacted = redact_body(content_type, body);
+            assert_eq!(redacted, body.replace("a:s3cret", REDACTED));
         }
     }
 

@@ -60,6 +60,15 @@ impl BodySample {
         }
     }
 
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    /// Size of the whole body in bytes, including what was cut off.
     pub fn full_len(&self) -> usize {
         self.full_len
     }
@@ -242,16 +251,18 @@ mod tests {
     #[test]
     fn truncates_large_bodies_between_characters() {
         let small = BodySample::new(b"ok");
+        assert_eq!(small.as_str(), "ok");
         assert_eq!((small.full_len(), small.is_truncated()), (2, false));
+        assert!(BodySample::new(b"").is_empty() && !small.is_empty());
 
         for padding in 0..4 {
             let body = "x".repeat(padding) + &"\u{1f980}".repeat(MAX_BODY_BYTES);
             let sample = BodySample::new(body.as_bytes());
-            let text = sample.to_string();
+            let text = sample.as_str();
             assert!(sample.is_truncated());
             assert_eq!(sample.full_len(), body.len());
             assert!(text.len() <= MAX_BODY_BYTES && text.len() > MAX_BODY_BYTES - 4);
-            assert!(body.starts_with(&text));
+            assert!(body.starts_with(text));
         }
     }
 }

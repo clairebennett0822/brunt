@@ -11,6 +11,12 @@ repository.workspace = true
 brunt-http.workspace = true
 brunt-plan.workspace = true
 brunt-stats.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+brunt-collection.workspace = true
+tokio = { workspace = true, features = ["io-util", "rt-multi-thread"] }
 
 [lints]
 workspace = true

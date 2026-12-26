@@ -6,9 +6,9 @@ mod send;
 
 use std::process::ExitCode;
 
-use brunt_engine::can_start;
-use brunt_plan::ExecutionPlan;
-use brunt_report::{EXIT_USAGE_ERROR, format_summary};
+use brunt_engine::LoadModel;
+use brunt_report::EXIT_USAGE_ERROR;
+use brunt_stats::SummaryCounts;
 use brunt_tui::DashboardHeader;
 use clap::Parser;
 
@@ -25,22 +25,15 @@ fn main() -> ExitCode {
 }
 
 fn run_load_placeholder(args: LoadArgs) -> ExitCode {
-    // Keep engine/tui workspace crates wired until #6 (`brunt-engine`) and #7 (`brunt-tui`) land.
+    // Keep engine/stats/tui workspace crates wired until `brunt load` is connected to #6 and #7.
     let _ = (
         args,
+        LoadModel::FixedConcurrency { vus: 1 },
         DashboardHeader {
             scenario: String::new(),
-            counts: Default::default(),
+            counts: SummaryCounts::default(),
         },
     );
-    let dummy = ExecutionPlan::default();
-    if let Some(counts) = can_start(&dummy) {
-        eprintln!(
-            "brunt load: not yet implemented ({})",
-            format_summary(counts)
-        );
-    } else {
-        eprintln!("brunt load: not yet implemented (waiting on brunt-engine #6)");
-    }
+    eprintln!("brunt load: CLI wiring is in progress (see #7)");
     ExitCode::from(EXIT_USAGE_ERROR)
 }

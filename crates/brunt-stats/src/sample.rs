@@ -3,7 +3,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::ErrorKind;
-use crate::redact::{redact_body, redact_header, redact_url};
+use crate::redact::{redact_body, redact_header, redact_url, redact_values};
 
 /// Most bytes kept of a single body.
 const MAX_BODY_BYTES: usize = 16 * 1024;
@@ -87,7 +87,8 @@ impl fmt::Display for BodySample {
 /// Keeps the most recent failures, with secrets removed before they are stored.
 ///
 /// Redaction covers credentials in headers, URLs, and JSON or form bodies,
-/// recognized by name. A secret under an unsuspicious name is not detected.
+/// recognized by name. A secret under an unsuspicious name is only detected if
+/// it is passed to [`push_with_secrets`](Self::push_with_secrets).
 #[derive(Debug, Clone)]
 pub struct FailureSamples {
     /// Ordered by [`FailureSample::at`].
@@ -114,12 +115,18 @@ impl FailureSamples {
         }
     }
 
-    pub fn push(&mut self, mut sample: FailureSample) {
+    pub fn push(&mut self, sample: FailureSample) {
+        self.push_with_secrets(sample, &[]);
+    }
+
+    /// Like [`push`](Self::push), but also redacts the values in `secrets`
+    /// wherever they appear.
+    pub fn push_with_secrets(&mut self, mut sample: FailureSample, secrets: &[&str]) {
         if self.capacity == 0 {
             return;
         }
         if self.redact {
-            sample.redact();
+            sample.redact(secrets);
         }
         let position = self.samples.partition_point(|held| held.at <= sample.at);
         self.samples.insert(position, sample);
@@ -130,7 +137,7 @@ impl FailureSamples {
     pub fn merge(&mut self, other: &mut Self) {
         for mut sample in other.samples.drain(..) {
             if self.redact && !other.redact {
-                sample.redact();
+                sample.redact(&[]);
             }
             self.samples.push_back(sample);
         }
@@ -152,25 +159,28 @@ impl FailureSamples {
 }
 
 impl FailureSample {
-    fn redact(&mut self) {
+    fn redact(&mut self, secrets: &[&str]) {
+        // Names go first: a short secret could otherwise garble them.
+        let redact_text = |text: &str| redact_values(&redact_url(text), secrets, false);
         // Messages can quote URLs, for example of a failed redirect.
-        self.message = redact_url(&self.message);
-        self.request.url = redact_url(&self.request.url);
-        redact_message(&mut self.request.headers, &mut self.request.body);
+        self.message = redact_text(&self.message);
+        self.request.url = redact_text(&self.request.url);
+        redact_message(&mut self.request.headers, &mut self.request.body, secrets);
         if let Some(response) = &mut self.response {
-            redact_message(&mut response.headers, &mut response.body);
+            redact_message(&mut response.headers, &mut response.body, secrets);
         }
     }
 }
 
-fn redact_message(headers: &mut [(String, String)], body: &mut BodySample) {
+fn redact_message(headers: &mut [(String, String)], body: &mut BodySample, secrets: &[&str]) {
     let content_type = headers
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
         .map_or("", |(_, value)| value);
-    body.text = redact_body(content_type, &body.text);
+    let text = redact_body(content_type, &body.text);
+    body.text = redact_values(&text, secrets, body.truncated);
     for (name, value) in headers {
-        *value = redact_header(name, value);
+        *value = redact_values(&redact_header(name, value), secrets, false);
     }
 }
 
@@ -212,6 +222,16 @@ mod tests {
         assert!(!stored.contains("s3cret"), "{stored}");
         for kept in ["page=2", "application/json", "ann", "expired", "HTTP 401"] {
             assert!(stored.contains(kept), "{kept} missing in {stored}");
+        }
+    }
+
+    #[test]
+    fn redacts_known_secrets_everywhere() {
+        let mut samples = FailureSamples::new(1);
+        samples.push_with_secrets(sample(0), &["ann", "expired", "page=2"]);
+        let stored = format!("{samples:?}");
+        for secret in ["ann", "expired", "page=2", "s3cret"] {
+            assert!(!stored.contains(secret), "{secret} in {stored}");
         }
     }
 

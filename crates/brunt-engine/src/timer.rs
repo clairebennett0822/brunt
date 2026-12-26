@@ -121,11 +121,15 @@ mod tests {
         assert!(timer.wake_ups.is_some());
         // A busy machine can take long to start the thread.
         timer.sleep_until(Instant::now()).await;
+        // Only Windows uses the thread, and there it must beat Tokio's timers,
+        // whose median is about 8 ms. Some virtual machines with macOS always
+        // sleep about 5 ms too long.
+        let limit = Duration::from_millis(if cfg!(windows) { 5 } else { 15 });
         let mut medians = Vec::new();
         // A busy machine can be late too, but not always.
         for _ in 0..10 {
             let median = median_delay(&timer).await;
-            if median < Duration::from_millis(5) {
+            if median < limit {
                 return;
             }
             medians.push(median);

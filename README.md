@@ -34,7 +34,13 @@ Download archives for Linux (`x86_64`), macOS (`aarch64` / `x86_64`), and Window
 
 ## Quick Start
 
-Try the included multi-step OpenCollection example in [`examples/shop/`](examples/shop/):
+Try the included multi-step OpenCollection example in [`examples/shop/`](examples/shop/). Start its demo server first, which only needs Node.js:
+
+```bash
+node examples/shop/server.mjs
+```
+
+Then, in a second terminal:
 
 ```bash
 # Pre-flight check a collection or scenario (never silently skips unsupported scripts)
@@ -43,9 +49,12 @@ brunt check examples/shop --scenario checkout
 # Send a single request with full request/response details and phase timings
 brunt send examples/shop/auth/login.yml --env local
 
+# Load test the example's multi-step scenario
+brunt load examples/shop --scenario checkout
+
 # Send or load test directly from a URL or curl command
 brunt send https://httpbin.org/get
-brunt load 'curl -H "Accept: application/json" http://127.0.0.1:8080/orders' -c 20 -d 15s
+brunt load 'curl -H "Authorization: Bearer demo-token" http://127.0.0.1:8080/orders' -c 20 -d 15s
 
 # Load test a single OpenCollection YAML request or collection directory
 brunt load users/list.yml -c 50 -d 30s

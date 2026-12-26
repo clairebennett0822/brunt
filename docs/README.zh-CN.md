@@ -34,7 +34,13 @@ cargo install --git https://github.com/clairebennett0822/brunt brunt
 
 ## 快速开始
 
-可以直接使用仓库自带的多步骤 OpenCollection 示例集合 [`examples/shop/`](../examples/shop/)：
+可以直接使用仓库自带的多步骤 OpenCollection 示例集合 [`examples/shop/`](../examples/shop/)。请先启动它的演示服务器（只需要 Node.js）：
+
+```bash
+node examples/shop/server.mjs
+```
+
+然后在另一个终端中运行：
 
 ```bash
 # 压测前兼容性预检（绝不静默跳过不支持的脚本，直接标出文件与行号）
@@ -43,9 +49,12 @@ brunt check examples/shop --scenario checkout
 # 发送单次请求，查看完整请求/响应（默认脱敏）与各阶段耗时
 brunt send examples/shop/auth/login.yml --env local
 
+# 压测示例中的多步骤场景
+brunt load examples/shop --scenario checkout
+
 # 直接通过 URL 或 curl 命令发送/压测
 brunt send https://httpbin.org/get
-brunt load 'curl -H "Accept: application/json" http://127.0.0.1:8080/orders' -c 20 -d 15s
+brunt load 'curl -H "Authorization: Bearer demo-token" http://127.0.0.1:8080/orders' -c 20 -d 15s
 
 # 压测单个 OpenCollection YAML 请求或整个集合目录
 brunt load users/list.yml -c 50 -d 30s

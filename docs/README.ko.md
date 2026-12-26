@@ -34,7 +34,13 @@ cargo install --git https://github.com/clairebennett0822/brunt brunt
 
 ## 빠른 시작
 
-저장소에 포함된 멀티스텝 OpenCollection 예제 [`examples/shop/`](../examples/shop/)로 바로 시작할 수 있습니다:
+저장소에 포함된 멀티스텝 OpenCollection 예제 [`examples/shop/`](../examples/shop/)로 바로 시작할 수 있습니다. 먼저 데모 서버를 실행하세요(Node.js만 있으면 됩니다):
+
+```bash
+node examples/shop/server.mjs
+```
+
+그런 다음 다른 터미널에서 실행하세요:
 
 ```bash
 # 호환성 사전 검사 (지원되지 않는 스크립트를 조용히 건너뛰지 않고 파일·줄 번호로 보고)
@@ -43,9 +49,12 @@ brunt check examples/shop --scenario checkout
 # 단건 요청 전송 및 요청/응답 상세·단계별 타이밍 확인
 brunt send examples/shop/auth/login.yml --env local
 
+# 예제의 멀티스텝 시나리오 부하 테스트
+brunt load examples/shop --scenario checkout
+
 # URL 또는 curl 명령어로 즉시 전송·부하 테스트
 brunt send https://httpbin.org/get
-brunt load 'curl -H "Accept: application/json" http://127.0.0.1:8080/orders' -c 20 -d 15s
+brunt load 'curl -H "Authorization: Bearer demo-token" http://127.0.0.1:8080/orders' -c 20 -d 15s
 
 # 단일 OpenCollection YAML 또는 컬렉션 디렉터리 부하 테스트
 brunt load users/list.yml -c 50 -d 30s

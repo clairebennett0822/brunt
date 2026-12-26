@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use brunt_report::{LoadModelReport, LoadReport};
+use brunt_report::{ErrorCategory, LoadModelReport, LoadReport};
 use wiremock::matchers::{body_string, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -250,11 +250,186 @@ async fn a_rate_does_not_inherit_users_meant_for_fixed_concurrency() {
 }
 
 #[tokio::test]
+async fn output_writes_json_report_while_keeping_text_stdout() {
+    let (server, dir) = shop().await;
+    let base = format!("base={}", server.uri());
+    let report_path = dir.0.join("baseline.json");
+    let first = load(
+        &dir.0,
+        &[
+            "--scenario",
+            "checkout",
+            "--var",
+            &base,
+            "-o",
+            report_path.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    let text = stdout(&first);
+    assert!(text.contains("3 VUs (fixed concurrency)"), "{text}");
+    assert!(text.contains("Orders"), "{text}");
+
+    let saved = LoadReport::read_json_file(&report_path).unwrap();
+    assert!(saved.summary.requests.ok > 0);
+    assert_eq!(saved.steps.len(), 1);
+    assert_eq!(saved.steps[0].name, "Orders");
+
+    // Updating a baseline in place (--baseline and --output pointing to the same file)
+    // works even when a threshold fails with exit code 1.
+    let second = load(
+        &dir.0,
+        &[
+            "--scenario",
+            "checkout",
+            "--var",
+            &base,
+            "-c",
+            "2",
+            "--baseline",
+            report_path.to_str().unwrap(),
+            "--output",
+            report_path.to_str().unwrap(),
+            "--fail-if",
+            "rps > 0",
+        ],
+    );
+    assert_eq!(second.status.code(), Some(1), "{second:?}");
+    assert!(stdout(&second).contains("Comparison: "));
+    let updated = LoadReport::read_json_file(&report_path).unwrap();
+    assert_eq!(
+        updated.config.load_model,
+        LoadModelReport::FixedConcurrency { vus: 2 }
+    );
+}
+
+#[tokio::test]
+async fn transport_co_and_show_secrets_flags_apply_overrides() {
+    let server = MockServer::start().await;
+    Mock::given(path("/slow"))
+        .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_millis(250)))
+        .mount(&server)
+        .await;
+    Mock::given(path("/redirect"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", "/final"))
+        .mount(&server)
+        .await;
+    Mock::given(path("/final"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    Mock::given(path("/fail"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+
+    let dir = TempDir::new();
+    // YAML specifies a generous 5s timeout, which CLI `--timeout 40ms` must override.
+    let slow_req = format!(
+        "info: {{ name: Slow, type: http }}\nhttp: {{ method: GET, url: '{}/slow' }}\nsettings: {{ timeout: 5000 }}\n",
+        server.uri()
+    );
+    dir.write("slow.yml", &slow_req);
+    let timeout_out = load(
+        &dir.0,
+        &[
+            "slow.yml",
+            "-c",
+            "1",
+            "-d",
+            "120ms",
+            "--timeout",
+            "40ms",
+            "--http1",
+            "--json",
+        ],
+    );
+    assert_eq!(timeout_out.status.code(), Some(0), "{timeout_out:?}");
+    let timeout_report = report(&timeout_out);
+    assert_eq!(timeout_report.summary.requests.ok, 0);
+    assert!(
+        timeout_report
+            .summary
+            .errors
+            .get(&ErrorCategory::Timeout)
+            .copied()
+            .unwrap_or(0)
+            > 0,
+        "{:?}",
+        timeout_report.summary.errors
+    );
+
+    // `--max-redirects 0` returns 302 directly without following to `/final` (which returns 500).
+    let redirect_req = format!(
+        "info: {{ name: Redirect, type: http }}\nhttp: {{ method: GET, url: '{}/redirect' }}\nsettings: {{ followRedirects: true, maxRedirects: 5 }}\n",
+        server.uri()
+    );
+    dir.write("redirect.yml", &redirect_req);
+    let no_redir = load(
+        &dir.0,
+        &[
+            "redirect.yml",
+            "-c",
+            "1",
+            "-d",
+            "80ms",
+            "--max-redirects",
+            "0",
+            "--rate",
+            "50",
+            "--no-coordinated-omission",
+            "--json",
+        ],
+    );
+    assert_eq!(no_redir.status.code(), Some(0), "{no_redir:?}");
+    let no_redir_report = report(&no_redir);
+    assert!(no_redir_report.summary.requests.ok > 0);
+    assert_eq!(no_redir_report.summary.requests.failed, 0);
+    assert_eq!(
+        no_redir_report.config.load_model,
+        LoadModelReport::FixedRate {
+            rps: 50,
+            max_vus: 1,
+            coordinated_omission_corrected: false,
+        }
+    );
+
+    // `--show-secrets` opts out of redaction for both inline target URLs and failure samples.
+    let curl = format!(
+        "curl -H 'Authorization: Bearer visible-token' '{}/fail?api_key=visible-key'",
+        server.uri()
+    );
+    let unredacted = load(
+        &dir.0,
+        &[&curl, "-c", "1", "-d", "60ms", "--show-secrets", "--json"],
+    );
+    assert_eq!(unredacted.status.code(), Some(0), "{unredacted:?}");
+    let unredacted_report = report(&unredacted);
+    assert!(
+        unredacted_report.config.target.contains("visible-key"),
+        "{}",
+        unredacted_report.config.target
+    );
+    assert!(
+        unredacted_report.failure_samples.iter().any(|s| s
+            .request
+            .headers
+            .iter()
+            .any(|(_, v)| v.contains("visible-token"))),
+        "{:?}",
+        unredacted_report.failure_samples
+    );
+}
+
+#[tokio::test]
 async fn mistakes_are_reported_before_anything_is_sent() {
     let (server, dir) = shop().await;
     let uri = server.uri();
     let url = &*uri;
-    let cases: [(&[&str], &str); 8] = [
+    let dir_path = dir.0.to_str().unwrap();
+    let missing_out = dir.0.join("no-such-dir").join("report.json");
+    let missing_out = missing_out.to_str().unwrap();
+    let cases: [(&[&str], &str); 13] = [
         (&[], "required"),
         (&["missing.yml"], "`missing.yml` does not exist"),
         (&["https://example.com"], "--allow-host example.com"),
@@ -263,6 +438,17 @@ async fn mistakes_are_reported_before_anything_is_sent() {
         (&[url, "--baseline", "none.json"], "none.json"),
         (&[url, "-c", "0"], "at least one virtual user"),
         (&[url, "--scenario", "checkout"], "collection directory"),
+        (&[url, "--output", dir_path], "is a directory"),
+        (&[url, "--output", missing_out], "parent directory"),
+        (
+            &[url, "--timeout", "0s"],
+            "`--timeout` must be greater than zero",
+        ),
+        (
+            &[url, "--connect-timeout", "0s"],
+            "`--connect-timeout` must be greater than zero",
+        ),
+        (&[url, "--http1", "--http2"], "--http1"),
     ];
     for (args, expected) in cases {
         let output = load(&dir.0, args);

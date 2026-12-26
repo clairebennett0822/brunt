@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::action::{ActionOutcome, CompiledAction, compile_declarative_action};
 use crate::assertion::{AssertionResult, CompiledAssertion, compile_assertion};
+use crate::dynamic::is_dynamic_var;
 use crate::error::{
     CheckReport, Diagnostic, DiagnosticKind, PlanError, RequestCheck, RequestStatus,
 };
@@ -342,6 +343,27 @@ pub fn check_collection(collection: &Collection, options: &PlanOptions) -> Check
         }
     };
 
+    for inv in collection.invalid_files() {
+        let name = inv
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("invalid-file")
+            .to_owned();
+        report.requests.push(RequestCheck {
+            name,
+            source_path: Some(inv.path.clone()),
+            status: RequestStatus::Unsupported,
+            lowered_scripts: 0,
+            diagnostics: vec![Diagnostic::error(
+                DiagnosticKind::ParseError,
+                Some(&inv.path),
+                inv.line,
+                inv.message.clone(),
+            )],
+        });
+    }
+
     for unsup in collection.unsupported_requests() {
         report.requests.push(RequestCheck {
             name: unsup.name.clone(),
@@ -462,6 +484,14 @@ pub fn compile_collection(
     .map_err(|diag| PlanError::PreFlightFailed(vec![diag]))?;
 
     let mut errors = Vec::new();
+    for inv in collection.invalid_files() {
+        errors.push(Diagnostic::error(
+            DiagnosticKind::ParseError,
+            Some(&inv.path),
+            inv.line,
+            inv.message.clone(),
+        ));
+    }
     for unsup in collection.unsupported_requests() {
         errors.push(Diagnostic::error(
             DiagnosticKind::UnsupportedRequestType,
@@ -603,15 +633,24 @@ fn compile_scenario_inner(
                 }
             }
             None => {
-                report.global_diagnostics.push(Diagnostic::error(
-                    DiagnosticKind::MissingScenarioStep,
-                    Some(&brunt_yml),
-                    None,
-                    format!(
-                        "scenario `{scenario_name}` setup request `{}` not found in collection",
-                        path.display()
-                    ),
-                ));
+                if let Some(inv) = collection.find_invalid_file(path) {
+                    report.global_diagnostics.push(Diagnostic::error(
+                        DiagnosticKind::ParseError,
+                        Some(&inv.path),
+                        inv.line,
+                        inv.message.clone(),
+                    ));
+                } else {
+                    report.global_diagnostics.push(Diagnostic::error(
+                        DiagnosticKind::MissingScenarioStep,
+                        Some(&brunt_yml),
+                        None,
+                        format!(
+                            "scenario `{scenario_name}` setup request `{}` not found in collection",
+                            path.display()
+                        ),
+                    ));
+                }
             }
         }
     }
@@ -628,15 +667,24 @@ fn compile_scenario_inner(
                 }
             }
             None => {
-                report.global_diagnostics.push(Diagnostic::error(
-                    DiagnosticKind::MissingScenarioStep,
-                    Some(&brunt_yml),
-                    None,
-                    format!(
-                        "scenario `{scenario_name}` step request `{}` not found in collection",
-                        path.display()
-                    ),
-                ));
+                if let Some(inv) = collection.find_invalid_file(path) {
+                    report.global_diagnostics.push(Diagnostic::error(
+                        DiagnosticKind::ParseError,
+                        Some(&inv.path),
+                        inv.line,
+                        inv.message.clone(),
+                    ));
+                } else {
+                    report.global_diagnostics.push(Diagnostic::error(
+                        DiagnosticKind::MissingScenarioStep,
+                        Some(&brunt_yml),
+                        None,
+                        format!(
+                            "scenario `{scenario_name}` step request `{}` not found in collection",
+                            path.display()
+                        ),
+                    ));
+                }
             }
         }
     }
@@ -940,7 +988,9 @@ fn compile_and_check_step(
     // 8. Validate static URL & headers if no dynamic variables are involved yet.
     if diagnostics.iter().all(|d| !d.is_error()) {
         let url_vars = extract_placeholders(&request.url);
-        let url_fully_static = url_vars.iter().all(|v| !available_dynamic.contains(v));
+        let url_fully_static = url_vars
+            .iter()
+            .all(|v| !available_dynamic.contains(v) && !is_dynamic_var(v));
         if url_fully_static {
             if let Ok(rendered_url) = render_template(&request.url, &combined) {
                 let substituted = apply_path_params(&rendered_url, request, &combined);
@@ -1020,7 +1070,7 @@ fn validate_var_ref(
     explicit_line: Option<usize>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    if dynamic_vars.contains(var_name) {
+    if dynamic_vars.contains(var_name) || is_dynamic_var(var_name) {
         return;
     }
 
@@ -1058,6 +1108,13 @@ fn validate_var_ref(
                 "missing process environment variable `{env_key}` referenced by `{{{{{var_name}}}}}`"
             ),
         ));
+    } else if var_name.starts_with('$') {
+        diagnostics.push(Diagnostic::error(
+            DiagnosticKind::MissingVariable,
+            file,
+            line,
+            format!("unsupported dynamic variable `{{{{{var_name}}}}}`"),
+        ));
     } else {
         diagnostics.push(Diagnostic::error(
             DiagnosticKind::MissingVariable,
@@ -1094,7 +1151,7 @@ fn validate_chained_var(
             ));
             continue;
         }
-        if dynamic_vars.contains(&nested) {
+        if dynamic_vars.contains(&nested) || is_dynamic_var(&nested) {
             continue;
         }
         if !vars.contains(&nested) {

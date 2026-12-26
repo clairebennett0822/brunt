@@ -729,3 +729,202 @@ http:
         ]
     );
 }
+
+#[test]
+fn handles_real_world_opencollection_compatibility_patterns() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "brunt_collection_compat_{}_{}",
+        std::process::id(),
+        unique
+    ));
+    let skipped_dir = dir.join("scratch-ignored");
+    let ws_dir = dir.join("WebSocket");
+    let env_dir = dir.join("environments");
+    std::fs::create_dir_all(&skipped_dir).unwrap();
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    std::fs::create_dir_all(&env_dir).unwrap();
+
+    // Root uses `extensions.ignore`, `extensions.presets`, and `extensions.bruno.presets`.
+    std::fs::write(
+        dir.join("opencollection.yml"),
+        r#"
+opencollection: 1.0.0
+info:
+  name: Real World Compat
+extensions:
+  ignore:
+    - scratch-ignored
+  presets:
+    request:
+      type: http
+  bruno:
+    presets:
+      request:
+        url: https://api.example.com
+"#,
+    )
+    .unwrap();
+
+    // Ignored directory via `extensions.ignore` should not load.
+    std::fs::write(
+        skipped_dir.join("ignored.yml"),
+        "info:\n  name: Ignored\n  type: http\nhttp:\n  method: GET\n  url: https://example.com\n",
+    )
+    .unwrap();
+
+    // Stray OpenAPI 3.0 spec should be skipped with a warning rather than failing load_collection.
+    std::fs::write(
+        dir.join("solutions.yaml"),
+        r#"
+openapi: 3.0.3
+info:
+  title: Example API
+  version: 1.0.0
+paths:
+  /health:
+    get:
+      responses:
+        "200":
+          description: ok
+"#,
+    )
+    .unwrap();
+
+    // Valid HTTP request with typed `{ type, data }` variables.
+    std::fs::write(
+        dir.join("typed-vars.yml"),
+        r#"
+info:
+  name: Typed Vars
+  type: http
+  seq: 1
+http:
+  method: GET
+  url: "https://api.example.com/items?count={{socketCount}}&flag={{enabled}}"
+runtime:
+  variables:
+    - name: socketCount
+      value:
+        type: number
+        data: "2"
+    - name: enabled
+      value:
+        type: boolean
+        data: true
+    - name: emptyTyped
+      value:
+        type: string
+        data: null
+"#,
+    )
+    .unwrap();
+
+    // Non-HTTP WebSocket request with WebSocket-specific sections & typed variables
+    // must surface as UnsupportedRequest instead of aborting collection load.
+    std::fs::write(
+        ws_dir.join("json-message-variants.yml"),
+        r#"
+info:
+  name: WS Variants
+  type: websocket
+  seq: 2
+websocket:
+  url: wss://ws.example.com/stream
+  message:
+    type: json
+    data: '{"hello":true}'
+runtime:
+  variables:
+    - name: socketCount
+      value:
+        type: number
+        data: "2"
+settings:
+  timeout: "30s"
+"#,
+    )
+    .unwrap();
+
+    // Malformed YAML file must be recorded in `invalid_files` without aborting the valid files.
+    std::fs::write(dir.join("broken.yml"), "http:\n  method: [unterminated\n").unwrap();
+
+    // One valid environment + one malformed environment.
+    std::fs::write(
+        env_dir.join("Prod.yml"),
+        "name: Prod\nvariables:\n  - name: retries\n    value:\n      type: number\n      data: 3\n",
+    )
+    .unwrap();
+    std::fs::write(env_dir.join("BrokenEnv.yml"), "name: [bad\n").unwrap();
+
+    let result = load_collection(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    let collection = result.expect("collection should load resiliently despite stray/broken files");
+
+    // Zero unknown-field warnings for `extensions.ignore` / `presets` / `extensions.bruno.presets`.
+    assert!(
+        !collection.warnings.iter().any(|w| w
+            .field
+            .as_deref()
+            .is_some_and(|f| f.contains("presets") || f.contains("ignore"))),
+        "unexpected extension warnings: {:?}",
+        collection.warnings
+    );
+
+    // OpenAPI spec emitted a skip warning.
+    assert!(
+        collection.warnings.iter().any(|w| {
+            w.file
+                .as_ref()
+                .is_some_and(|f| f.ends_with("solutions.yaml"))
+                && w.message.contains("openapi")
+        }),
+        "expected OpenAPI skip warning, got {:?}",
+        collection.warnings
+    );
+
+    // Valid HTTP request loaded with typed variable values extracted cleanly; ignored dir excluded.
+    let requests = collection.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].name, "Typed Vars");
+    assert_eq!(requests[0].runtime.variables[0].value.as_deref(), Some("2"));
+    assert_eq!(
+        requests[0].runtime.variables[1].value.as_deref(),
+        Some("true")
+    );
+    assert_eq!(requests[0].runtime.variables[2].value, None);
+
+    // Valid environment loaded typed variable too.
+    let prod = collection.environment("Prod").expect("Prod env loaded");
+    assert_eq!(prod.variables[0].value.as_deref(), Some("3"));
+
+    // WebSocket request surfaced cleanly as UnsupportedRequest.
+    let unsupported = collection.unsupported_requests();
+    assert_eq!(unsupported.len(), 1);
+    assert_eq!(unsupported[0].name, "WS Variants");
+    assert_eq!(unsupported[0].request_type, "websocket");
+    assert_eq!(unsupported[0].line, Some(4));
+
+    // Malformed request + malformed environment recorded in `invalid_files` with line numbers.
+    assert_eq!(
+        collection.invalid_files().len(),
+        2,
+        "{:?}",
+        collection.invalid_files()
+    );
+    assert!(
+        collection
+            .invalid_files()
+            .iter()
+            .any(|inv| { inv.path.ends_with("broken.yml") && inv.line.is_some() })
+    );
+    assert!(
+        collection
+            .invalid_files()
+            .iter()
+            .any(|inv| { inv.path.ends_with("BrokenEnv.yml") && inv.line.is_some() })
+    );
+}

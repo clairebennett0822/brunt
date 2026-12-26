@@ -30,6 +30,7 @@
 mod action;
 mod assertion;
 mod compiler;
+mod dynamic;
 mod error;
 mod jsonq;
 mod script;
@@ -43,6 +44,7 @@ pub use compiler::{
     check_request, check_scenario, compile_collection, compile_loaded_request, compile_request,
     compile_scenario,
 };
+pub use dynamic::{is_dynamic_var, resolve_dynamic_var};
 pub use error::{
     CheckReport, Diagnostic, DiagnosticKind, DiagnosticSeverity, PlanError, RequestCheck,
     RequestStatus,

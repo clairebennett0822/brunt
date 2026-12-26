@@ -1,0 +1,18 @@
+opencollection: 1.0.0
+
+info:
+  name: Demo Shop API
+  version: "1.0.0"
+
+request:
+  auth:
+    type: bearer
+    token: "{{token}}"
+  headers:
+    - name: Accept
+      value: application/json
+  variables:
+    - name: baseUrl
+      value: http://127.0.0.1:8080
+
+bundled: false

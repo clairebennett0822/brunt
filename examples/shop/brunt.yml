@@ -1,0 +1,15 @@
+scenarios:
+  checkout:
+    env: local
+    setup:
+      - auth/login.yml
+    steps:
+      - orders/list.yml
+      - orders/create.yml
+    load:
+      vus: 10
+      duration: 15s
+      warmup: 2s
+    fail_if:
+      - "p99 > 300ms"
+      - "error_rate > 1%"

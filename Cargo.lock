@@ -194,6 +194,12 @@ name = "brunt-plan"
 version = "0.1.0-dev"
 dependencies = [
  "brunt-collection",
+ "brunt-http",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "url",
+ "wiremock",
 ]
 
 [[package]]

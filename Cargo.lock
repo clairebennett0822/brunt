@@ -201,6 +201,9 @@ name = "brunt-report"
 version = "0.1.0-dev"
 dependencies = [
  "brunt-stats",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

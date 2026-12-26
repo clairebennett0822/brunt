@@ -119,6 +119,8 @@ mod tests {
     async fn the_thread_wakes_tasks_in_time() {
         let timer = Arc::new(Timer::with_thread());
         assert!(timer.wake_ups.is_some());
+        // A busy machine can take long to start the thread.
+        timer.sleep_until(Instant::now()).await;
         let mut medians = Vec::new();
         // A busy machine can be late too, but not always.
         for _ in 0..10 {

@@ -3,18 +3,12 @@
 #![allow(dead_code, reason = "each user of this file needs a part of it")]
 
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-
-// The server must be as precise as the engine it is compared with.
-#[path = "../../src/timer.rs"]
-mod timer;
-
-use timer::Timer;
 
 pub struct Received {
     /// Number of requests the server received before this one.
@@ -29,7 +23,18 @@ pub struct Reply {
     /// Complete header lines, each ending with CRLF.
     pub headers: String,
     pub body: String,
+    /// Where to note when the request was served.
+    pub log: Option<Log>,
 }
+
+/// What really happened, because timers can be late.
+#[derive(Debug, Clone, Copy)]
+pub struct Served {
+    pub received: Instant,
+    pub replied: Instant,
+}
+
+pub type Log = Arc<Mutex<Vec<Served>>>;
 
 impl Reply {
     pub fn ok() -> Self {
@@ -38,6 +43,7 @@ impl Reply {
             status: 200,
             headers: String::new(),
             body: "ok".into(),
+            log: None,
         }
     }
 
@@ -56,23 +62,16 @@ where
 {
     let handler = Arc::new(handler);
     let count = Arc::new(AtomicUsize::new(0));
-    let timer = Arc::new(Timer::new());
     loop {
         let (socket, _) = listener.accept().await?;
         let handler = Arc::clone(&handler);
         let count = Arc::clone(&count);
-        let timer = Arc::clone(&timer);
         // An error only means that the client closed the connection.
-        tokio::spawn(async move { answer(socket, &*handler, &count, &timer).await });
+        tokio::spawn(async move { answer(socket, &*handler, &count).await });
     }
 }
 
-async fn answer<H>(
-    mut socket: TcpStream,
-    handler: &H,
-    count: &AtomicUsize,
-    timer: &Timer,
-) -> io::Result<()>
+async fn answer<H>(mut socket: TcpStream, handler: &H, count: &AtomicUsize) -> io::Result<()>
 where
     H: Fn(Received) -> Reply,
 {
@@ -96,17 +95,22 @@ where
             head,
         });
         if !reply.delay.is_zero() {
-            timer.sleep_until(received + reply.delay).await;
+            tokio::time::sleep(reply.delay).await;
         }
         let Reply {
             status,
             headers,
             body,
+            log,
             ..
         } = reply;
         let length = body.len();
         let message =
             format!("HTTP/1.1 {status} Test\r\ncontent-length: {length}\r\n{headers}\r\n{body}");
+        if let Some(log) = log {
+            let replied = Instant::now();
+            log.lock().unwrap().push(Served { received, replied });
+        }
         socket.write_all(message.as_bytes()).await?;
     }
 }

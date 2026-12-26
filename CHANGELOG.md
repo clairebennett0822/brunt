@@ -24,10 +24,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Per-VU variable/cookie isolation, `setup` exclusion, warmup exclusion, live VU scaling, client-bottleneck detection, and Windows high-resolution timer thread.
   - `HdrHistogram` latency aggregation (separating failures from success latency), structured error taxonomy, and secret-redacted failure sample buffers.
 - **Live TUI & CLI (`brunt-tui`, `brunt-report`, `brunt`)**:
-  - `ratatui` live dashboard with real-time RPS, percentiles, per-second latency chart, per-step table, `[Enter]` failure inspector, `[e]` edit-and-resend in `$EDITOR`, and `[+/-]` live VU adjustment.
+  - `ratatui` live dashboard with successful and failed requests per second, percentiles, latency by second and as a distribution, live `--fail-if` results, per-step table, `[Enter]` failure inspector that groups failures by step and reason, `[e]` edit-and-resend in `$EDITOR`, and `[+/-]` live VU adjustment.
   - Subcommands `brunt check`, `brunt send`, `brunt load` (including `-o/--output`, `--timeout`, `--connect-timeout`, `--max-redirects`, `--http1`/`--http2`, `--no-coordinated-omission`, `--show-secrets`), and `brunt compare`.
   - Structured JSON reports, baseline diffing, and `--fail-if` CI gates with deterministic exit codes (`0`, `1`, `2`).
 - **Examples, benchmarks, and release tooling**:
   - Runnable multi-step example collection with a demo server in `examples/shop/`.
+  - Script that records the README demo with VHS (`docs/assets/demo.tape`).
   - Reproducible benchmark harness (`scripts/bench.sh`) and documented results against `oha` and `wrk` (`docs/benchmarks.md`).
   - Cross-platform CI (`ubuntu-latest`, `macos-latest`, `windows-latest`, MSRV 1.85), release workflow, and Homebrew formula template.

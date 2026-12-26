@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -5,6 +6,7 @@ use brunt_engine::{LoadConfig, LoadModel, LoadResult, Phase, Replay};
 use brunt_stats::{FailureSample, FailureSamples, Stats};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::Verdict;
 use crate::history::History;
 
 /// Everything on the screen.
@@ -17,6 +19,7 @@ pub(crate) struct App {
     pub vus: usize,
     pub result: LoadResult,
     pub summary: Stats,
+    pub verdicts: Vec<Verdict>,
     pub history: History,
     pub can_resend: bool,
     /// Open failure inspector, which takes the place of the dashboard.
@@ -28,9 +31,13 @@ pub(crate) struct App {
 /// Shows the failures there were when it was opened. New ones would otherwise
 /// push away the one being read.
 pub(crate) struct Failures {
-    /// Newest first and never empty.
-    pub samples: Vec<FailureSample>,
-    pub selected: usize,
+    /// Failures of the same step for the same reason, newest first. The most
+    /// frequent reason comes first. Neither the list nor any group is empty.
+    pub groups: Vec<Vec<FailureSample>>,
+    /// Position of the selected group.
+    pub group: usize,
+    /// Position of the selected failure in its group.
+    pub sample: usize,
     /// First visible line of the details. Drawing limits it to their length.
     pub scroll: usize,
     /// Shown instead of the details of the selected failure.
@@ -69,15 +76,17 @@ impl App {
                 warnings: Vec::new(),
             },
             summary: Stats::default(),
+            verdicts: Vec::new(),
             history: History::default(),
             can_resend,
             inspector: None,
         }
     }
 
-    pub fn update(&mut self, phase: Phase, vus: usize, result: LoadResult) {
+    pub fn update(&mut self, phase: Phase, vus: usize, result: LoadResult, verdicts: Vec<Verdict>) {
         self.phase = phase;
         self.vus = vus;
+        self.verdicts = verdicts;
         self.summary = result.summary();
         self.history.update(result.elapsed, &self.summary);
         self.result = result;
@@ -119,15 +128,7 @@ impl App {
                 Action::SetVus(self.vus - step)
             }
             KeyCode::Enter => {
-                let samples: Vec<_> = self.result.failures.iter().rev().cloned().collect();
-                if !samples.is_empty() {
-                    self.inspector = Some(Failures {
-                        samples,
-                        selected: 0,
-                        scroll: 0,
-                        resent: None,
-                    });
-                }
+                self.inspector = Failures::new(self.result.failures.iter().rev());
                 Action::None
             }
             _ => Action::None,
@@ -139,12 +140,14 @@ impl App {
         let Some(failures) = &mut self.inspector else {
             return Action::None;
         };
-        let last = failures.samples.len() - 1;
+        let (group, sample) = (failures.group, failures.sample);
         match key {
-            KeyCode::Esc if failures.resent.is_some() => failures.show(failures.selected),
+            KeyCode::Esc if failures.resent.is_some() => failures.show(group, sample),
             KeyCode::Esc => self.inspector = None,
-            KeyCode::Up | KeyCode::Char('k') => failures.show(failures.selected.saturating_sub(1)),
-            KeyCode::Down | KeyCode::Char('j') => failures.show((failures.selected + 1).min(last)),
+            KeyCode::Up | KeyCode::Char('k') => failures.show(group.saturating_sub(1), 0),
+            KeyCode::Down | KeyCode::Char('j') => failures.show(group + 1, 0),
+            KeyCode::Left | KeyCode::Char('h') => failures.show(group, sample.saturating_sub(1)),
+            KeyCode::Right | KeyCode::Char('l') => failures.show(group, sample + 1),
             KeyCode::PageUp => failures.scroll = failures.scroll.saturating_sub(10),
             KeyCode::PageDown => failures.scroll += 10,
             KeyCode::Char('e') => {
@@ -168,13 +171,48 @@ impl App {
 }
 
 impl Failures {
-    pub fn selected(&self) -> &FailureSample {
-        &self.samples[self.selected]
+    /// Groups `samples`, which are ordered from newest to oldest. Returns `None`
+    /// if there are none.
+    fn new<'a>(samples: impl Iterator<Item = &'a FailureSample>) -> Option<Self> {
+        let mut groups: Vec<Vec<FailureSample>> = Vec::new();
+        for sample in samples {
+            match groups
+                .iter_mut()
+                .find(|group| same_reason(&group[0], sample))
+            {
+                Some(group) => group.push(sample.clone()),
+                None => groups.push(vec![sample.clone()]),
+            }
+        }
+        groups.sort_by_key(|group| Reverse(group.len()));
+        (!groups.is_empty()).then_some(Self {
+            groups,
+            group: 0,
+            sample: 0,
+            scroll: 0,
+            resent: None,
+        })
     }
 
-    fn show(&mut self, index: usize) {
-        self.selected = index;
+    /// The selected group.
+    pub fn alike(&self) -> &[FailureSample] {
+        &self.groups[self.group]
+    }
+
+    pub fn selected(&self) -> &FailureSample {
+        &self.alike()[self.sample]
+    }
+
+    /// Selects a failure, or the last one if a position is too high.
+    fn show(&mut self, group: usize, sample: usize) {
+        self.group = group.min(self.groups.len() - 1);
+        self.sample = sample.min(self.alike().len() - 1);
         self.scroll = 0;
         self.resent = None;
     }
+}
+
+fn same_reason(a: &FailureSample, b: &FailureSample) -> bool {
+    let status = |sample: &FailureSample| sample.response.as_ref().map(|response| response.status);
+    (a.step, a.kind, status(a)) == (b.step, b.kind, status(b)) && a.message == b.message
 }

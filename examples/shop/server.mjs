@@ -40,6 +40,14 @@ function answer(method, path, headers, body) {
   return [405, { error: "method not allowed" }];
 }
 
+// Like a real server, this one is slower at times, and a few requests take much
+// longer than the rest.
+function responseTime() {
+  const load = 1 + 0.4 * Math.sin(Date.now() / 1500);
+  const extra = Math.random() < 0.02 ? 60 : 0;
+  return load * (10 + 20 * (Math.random() + Math.random()) + extra);
+}
+
 async function readJson(request) {
   let text = "";
   for await (const chunk of request.setEncoding("utf8")) {
@@ -57,8 +65,7 @@ const server = createServer(async (request, response) => {
     const body = await readJson(request);
     const path = request.url.split("?")[0];
     const [status, result] = answer(request.method, path, request.headers, body);
-    // Real servers take a while, too.
-    await sleep(5 + Math.random() * 20);
+    await sleep(responseTime());
     response.writeHead(status, { "content-type": "application/json" });
     response.end(JSON.stringify(result));
   } catch {

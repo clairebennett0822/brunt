@@ -4,18 +4,30 @@ use brunt_stats::Stats;
 
 /// Time covered by one point.
 const INTERVAL: Duration = Duration::from_secs(1);
-/// Points to keep, which is also how many seconds the chart covers.
-pub(crate) const CAPACITY: usize = 60;
+/// Points to keep, which is also how many seconds the charts cover.
+const CAPACITY: usize = 60;
+/// Seconds the charts cover at least, so that the first points do not look
+/// like big jumps.
+const MIN_WINDOW: f64 = 10.0;
 
 /// Measurements of about one second.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Point {
     /// Measured time at the end of the interval.
     pub at: Duration,
-    pub rps: f64,
+    /// Successful requests per second.
+    pub ok: f64,
+    /// Failed requests per second.
+    pub failed: f64,
     /// Missing if no request succeeded.
     pub p50: Option<Duration>,
     pub p99: Option<Duration>,
+}
+
+impl Point {
+    pub fn rps(&self) -> f64 {
+        self.ok + self.failed
+    }
 }
 
 /// How the measurements developed over the last minute.
@@ -40,7 +52,8 @@ impl History {
         }
         self.points.push(Point {
             at: elapsed,
-            rps: (counts.ok + counts.failed) as f64 / interval.as_secs_f64(),
+            ok: counts.ok as f64 / interval.as_secs_f64(),
+            failed: counts.failed as f64 / interval.as_secs_f64(),
             p50: added.percentile(50.0),
             p99: added.percentile(99.0),
         });
@@ -51,10 +64,36 @@ impl History {
     pub fn points(&self) -> &[Point] {
         &self.points
     }
+
+    /// First and last second that the charts show.
+    pub fn window(&self) -> [f64; 2] {
+        let end = self.points.last().map_or(0.0, |last| last.at.as_secs_f64());
+        let start = (end - CAPACITY as f64).max(0.0);
+        [start, end.max(start + MIN_WINDOW)]
+    }
+
+    /// Successful and failed requests per second at a time in the window, or
+    /// `None` if it is yet to come.
+    pub fn rates_at(&self, seconds: f64) -> Option<[f64; 2]> {
+        let at = |point: &Point| point.at.as_secs_f64();
+        let next = self.points.partition_point(|point| at(point) < seconds);
+        let after = self.points.get(next)?;
+        let Some(before) = next.checked_sub(1).map(|index| &self.points[index]) else {
+            return Some([after.ok, after.failed]);
+        };
+        let share = (seconds - at(before)) / (at(after) - at(before));
+        let between = |before: f64, after: f64| before + (after - before) * share;
+        Some([
+            between(before.ok, after.ok),
+            between(before.failed, after.failed),
+        ])
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use brunt_stats::ErrorKind;
+
     use super::*;
 
     #[test]
@@ -72,11 +111,33 @@ mod tests {
         let points = history.points();
         assert_eq!(points.len(), CAPACITY);
         let last = points[CAPACITY - 1];
-        assert_eq!((last.at, last.rps), (Duration::from_secs(65), 65.0));
+        assert_eq!((last.at, last.rps()), (Duration::from_secs(65), 65.0));
         assert_eq!(last.p50.unwrap().as_millis(), 65);
+        assert_eq!(history.window(), [5.0, 65.0]);
 
         history.update(Duration::from_secs(66), &stats);
         let idle = history.points()[CAPACITY - 1];
-        assert_eq!((idle.rps, idle.p50, idle.p99), (0.0, None, None));
+        assert_eq!((idle.rps(), idle.p50, idle.p99), (0.0, None, None));
+    }
+
+    #[test]
+    fn rates_between_two_points_are_interpolated() {
+        let mut history = History::default();
+        assert_eq!(history.window(), [0.0, MIN_WINDOW]);
+        assert_eq!(history.rates_at(0.5), None);
+
+        let mut stats = Stats::default();
+        for (second, requests) in [(1, 10), (2, 30)] {
+            for _ in 0..requests {
+                stats.record_success(Duration::from_millis(1));
+                stats.record_failure(ErrorKind::Timeout);
+                stats.record_failure(ErrorKind::Timeout);
+            }
+            history.update(Duration::from_secs(second), &stats);
+        }
+        assert_eq!(history.rates_at(0.2), Some([10.0, 20.0]));
+        assert_eq!(history.rates_at(1.5), Some([20.0, 40.0]));
+        assert_eq!(history.rates_at(2.0), Some([30.0, 60.0]));
+        assert_eq!(history.rates_at(2.1), None);
     }
 }

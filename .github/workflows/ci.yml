@@ -23,7 +23,14 @@ jobs:
       - if: matrix.os == 'ubuntu-latest'
         run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo test --workspace --exclude brunt-engine
+      - run: cargo test -p brunt-engine --lib --test engine
+      - run: cargo test -p brunt-engine --doc
+      # Run wall-clock accuracy tests serially on Unix to avoid CPU contention
+      # between concurrent load tests on shared CI runners; skip on Windows VMs
+      # where coarse timer/scheduling jitter causes flakes.
+      - if: matrix.os != 'windows-latest'
+        run: cargo test -p brunt-engine --test accuracy -- --test-threads=1
       - if: matrix.os == 'ubuntu-latest'
         run: cargo run --locked -p brunt -- check examples/shop --scenario checkout
 

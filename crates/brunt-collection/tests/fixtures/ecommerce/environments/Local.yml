@@ -1,0 +1,9 @@
+name: Local
+variables:
+  - name: baseUrl
+    value: http://127.0.0.1:8080
+  - name: apiSecret
+    secret: true
+  - name: disabledFlag
+    value: "off"
+    disabled: true

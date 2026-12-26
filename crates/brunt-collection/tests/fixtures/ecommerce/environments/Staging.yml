@@ -1,0 +1,9 @@
+name: Staging
+customEnvMeta: keep-warning
+variables:
+  - name: baseUrl
+    value: https://staging.example.com
+  - name: port
+    value: 8443
+  - name: token
+    secret: true

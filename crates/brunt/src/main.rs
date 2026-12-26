@@ -29,13 +29,7 @@ fn main() -> ExitCode {
                     counts: Default::default(),
                 },
             );
-            let dummy = ExecutionPlan::single(RequestSpec {
-                name: String::new(),
-                method: HttpMethod::Get,
-                url: String::new(),
-                headers: Default::default(),
-                body: None,
-            });
+            let dummy = ExecutionPlan::single(RequestSpec::new("", HttpMethod::Get, ""));
             if let Some(counts) = can_start(&dummy) {
                 eprintln!(
                     "brunt {cmd}: not yet implemented ({})",

@@ -1,43 +1,39 @@
 //! Canonical request and scenario models parsed from OpenCollection YAML,
 //! `curl` commands, and `brunt.yml`.
+//!
+//! # Examples
+//!
+//! ```no_run
+//! use brunt_collection::{load_collection, parse_curl};
+//!
+//! # fn demo() -> Result<(), brunt_collection::CollectionError> {
+//! let collection = load_collection("./my-api")?;
+//! println!("loaded {} requests", collection.requests().len());
+//!
+//! let parsed = parse_curl("curl -X POST https://api.example.com/ping -d '{\"ok\":true}'")?;
+//! println!("{} {}", parsed.request.method, parsed.request.url);
+//! # Ok(())
+//! # }
+//! ```
 
-use std::collections::BTreeMap;
+mod brunt_config;
+mod curl;
+mod error;
+mod model;
+mod opencollection;
+mod serde_util;
+mod yaml_lines;
 
-/// HTTP method supported by `brunt`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HttpMethod {
-    Get,
-    Post,
-    Put,
-    Patch,
-    Delete,
-    Head,
-    Options,
-}
-
-/// Canonical request definition shared across OpenCollection YAML and `curl` inputs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RequestSpec {
-    pub name: String,
-    pub method: HttpMethod,
-    pub url: String,
-    pub headers: BTreeMap<String, String>,
-    pub body: Option<String>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn constructs_request_spec() {
-        let req = RequestSpec {
-            name: "List Users".into(),
-            method: HttpMethod::Get,
-            url: "{{host}}/users".into(),
-            headers: BTreeMap::new(),
-            body: None,
-        };
-        assert_eq!(req.method, HttpMethod::Get);
-    }
-}
+pub use brunt_config::{load_brunt_config, parse_brunt_config_yaml, parse_human_duration};
+pub use curl::parse_curl;
+pub use error::{CollectionError, ParseWarning};
+pub use model::{
+    ActionPhase, ActionSelector, ActionVariable, ApiKeyPlacement, Assertion, AuthConfig,
+    BruntConfig, Collection, CollectionItem, Environment, Folder, HttpMethod, KeyValue,
+    LoadProfile, LoadedRequest, MultipartField, MultipartValue, Param, ParamKind, ParsedCurl,
+    RequestBody, RequestSettings, RequestSpec, ResolvedAuth, RuntimeAction, RuntimeSpec,
+    ScenarioConfig, Script, ScriptPhase, UnsupportedRequest, Variable,
+};
+pub use opencollection::{
+    load_collection, load_request_file, parse_environment_yaml, parse_request_yaml,
+};

@@ -1,0 +1,7 @@
+info:
+  name: Should Never Load
+  type: http
+
+http:
+  method: GET
+  url: https://ignored.example.com

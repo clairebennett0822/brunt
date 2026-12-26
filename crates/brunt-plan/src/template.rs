@@ -85,13 +85,21 @@ pub(crate) fn extract_placeholders(input: &str) -> Vec<String> {
 /// Renders all `{{variable}}` placeholders in `input` recursively against `vars`.
 pub(crate) fn render_template(input: &str, vars: &VarStore) -> Result<String, PlanError> {
     let mut stack = Vec::new();
-    render_with_stack(input, vars, &mut stack)
+    render_with_stack(input, vars, &mut stack, false)
+}
+
+/// Renders all statically available `{{variable}}` placeholders in `input` recursively,
+/// leaving unresolved placeholders verbatim as `{{name}}`.
+pub(crate) fn render_template_partial(input: &str, vars: &VarStore) -> Result<String, PlanError> {
+    let mut stack = Vec::new();
+    render_with_stack(input, vars, &mut stack, true)
 }
 
 fn render_with_stack(
     input: &str,
     vars: &VarStore,
     stack: &mut Vec<String>,
+    allow_unresolved: bool,
 ) -> Result<String, PlanError> {
     if !input.contains("{{") {
         return Ok(input.to_owned());
@@ -105,12 +113,18 @@ fn render_with_stack(
                 if stack.len() >= MAX_EXPANSION_DEPTH || stack.iter().any(|s| s == &name) {
                     return Err(PlanError::VariableCycle { name });
                 }
-                let raw = vars
-                    .get(&name)
-                    .ok_or_else(|| PlanError::MissingVariable { name: name.clone() })?;
+                let Some(raw) = vars.get(&name) else {
+                    if allow_unresolved {
+                        out.push_str("{{");
+                        out.push_str(&name);
+                        out.push_str("}}");
+                        continue;
+                    }
+                    return Err(PlanError::MissingVariable { name });
+                };
                 if raw.contains("{{") {
                     stack.push(name);
-                    let expanded = render_with_stack(&raw, vars, stack)?;
+                    let expanded = render_with_stack(&raw, vars, stack, allow_unresolved)?;
                     stack.pop();
                     out.push_str(&expanded);
                 } else {

@@ -498,6 +498,12 @@ runtime:
     assert_eq!(plan.steps.len(), 1);
     assert_eq!(plan.setup[0].lowered_scripts, 2);
     assert_eq!(plan.allow_hosts, vec!["127.0.0.1"]);
+    // `orders.yml` has dynamic `{{userId}}` in its path, yet `static_host` still resolves `127.0.0.1`.
+    assert_eq!(
+        plan.steps[0].static_host(&plan.initial_vars).as_deref(),
+        Some("127.0.0.1")
+    );
+    assert_eq!(plan.target_hosts(), vec!["127.0.0.1"]);
 
     // Run two isolated VUs over `brunt-http`!
     let client = Client::new(ClientConfig::default()).unwrap();
@@ -658,4 +664,242 @@ runtime:
             .iter()
             .any(|d| d.kind == DiagnosticKind::MissingScenario)
     );
+}
+
+#[test]
+fn resolves_static_hosts_with_dynamic_paths_and_returns_none_for_dynamic_hosts() {
+    let mut step_dynamic_path = RequestSpec::new(
+        "Dynamic Path",
+        HttpMethod::Get,
+        "{{baseUrl}}/v1/orders/{{orderId}}?cursor={{nextCursor}}",
+    );
+    step_dynamic_path
+        .runtime
+        .actions
+        .push(brunt_collection::RuntimeAction {
+            action_type: "set-variable".to_owned(),
+            phase: brunt_collection::ActionPhase::BeforeRequest,
+            selector: None,
+            variable: Some(brunt_collection::ActionVariable {
+                name: "orderId".to_owned(),
+                scope: None,
+            }),
+            value: Some("123".to_owned()),
+            disabled: false,
+            source_file: None,
+            line: Some(1),
+        });
+    let plan = compile_request(
+        &step_dynamic_path,
+        None,
+        &PlanOptions::default()
+            .with_var("baseUrl", "https://orders.example.com:8443")
+            .with_var("nextCursor", "c1"),
+    )
+    .unwrap();
+    assert_eq!(
+        plan.steps[0].static_host(&plan.initial_vars).as_deref(),
+        Some("orders.example.com")
+    );
+
+    // Dynamic host placeholder must return `None` when unresolved (never fabricate a host).
+    let dynamic_host_step = RequestSpec::new(
+        "Dynamic Host",
+        HttpMethod::Get,
+        "https://{{tenantHost}}/v1/items",
+    );
+    let plan_dyn_host = compile_request(
+        &dynamic_host_step,
+        None,
+        &PlanOptions::default().with_var("tenantHost", "a.example.com"),
+    )
+    .unwrap();
+    let empty_store = brunt_plan::VarStore::new();
+    assert_eq!(plan_dyn_host.steps[0].static_host(&empty_store), None);
+
+    // Static host with an unresolved dynamic path placeholder still resolves the host.
+    let mut path_step = RequestSpec::new(
+        "Dynamic Path Unresolved",
+        HttpMethod::Get,
+        "{{baseUrl}}/payments/{{paymentId}}",
+    );
+    path_step.inherited_variables = vec![Variable {
+        name: "baseUrl".to_owned(),
+        value: Some("https://payments.example.com".to_owned()),
+        secret: false,
+        disabled: false,
+    }];
+    let path_plan = compile_request(
+        &path_step,
+        None,
+        &PlanOptions::default().with_var("paymentId", "pay-1"),
+    )
+    .unwrap();
+    assert_eq!(
+        path_plan.steps[0].static_host(&empty_store).as_deref(),
+        Some("payments.example.com")
+    );
+}
+
+#[test]
+fn propagates_collection_folder_and_request_secrets_for_redaction() {
+    let mut spec = RequestSpec::new("Secrets", HttpMethod::Get, "https://api.example.com/me");
+    spec.inherited_variables = vec![
+        Variable {
+            name: "colSecret".to_owned(),
+            value: Some("col-secret-val".to_owned()),
+            secret: true,
+            disabled: false,
+        },
+        Variable {
+            name: "runtimeSecret".to_owned(),
+            value: None,
+            secret: true,
+            disabled: false,
+        },
+    ];
+    spec.runtime.variables = vec![Variable {
+        name: "reqSecret".to_owned(),
+        value: Some("req-secret-val".to_owned()),
+        secret: true,
+        disabled: false,
+    }];
+    spec.headers = vec![
+        KeyValue::new("X-Col", "{{colSecret}}"),
+        KeyValue::new("X-Req", "{{reqSecret}}"),
+        KeyValue::new("X-Runtime", "{{runtimeSecret}}"),
+    ];
+
+    let plan = compile_request(
+        &spec,
+        None,
+        &PlanOptions::default().with_var("runtimeSecret", "cli-secret-val"),
+    )
+    .unwrap();
+    let vu = plan.new_vu_state();
+
+    // `initial_vars` / `vu` tracks `runtimeSecret` (declared on collection, supplied via CLI).
+    assert!(vu.is_secret("colSecret"));
+    assert!(vu.is_secret("reqSecret"));
+    assert!(vu.is_secret("runtimeSecret"));
+    assert_eq!(vu.secret_values(), vec!["cli-secret-val"]);
+
+    // `step.secret_values` and `plan.secret_values` include static collection & request secrets too.
+    assert_eq!(
+        plan.steps[0].secret_values(&vu),
+        vec!["cli-secret-val", "col-secret-val", "req-secret-val"]
+    );
+    assert_eq!(
+        plan.secret_values(&vu),
+        vec!["cli-secret-val", "col-secret-val", "req-secret-val"]
+    );
+}
+
+#[test]
+fn deduplicates_mirrored_bruno_query_params_while_preserving_distinct_and_repeated_params() {
+    // 1. Bruno export mirroring `limit=25` and `q=hello world` in both `http.url` and `http.params`,
+    //    plus extra `sort=asc` and query API key.
+    let yaml = r#"
+info:
+  name: Mirrored Query
+  type: http
+http:
+  method: GET
+  url: "https://api.example.com/orders?limit=25&q=hello%20world"
+  params:
+    - name: limit
+      value: 25
+      type: query
+    - name: q
+      value: hello world
+      type: query
+    - name: sort
+      value: asc
+      type: query
+  auth:
+    type: apikey
+    key: api_key
+    value: k123
+    placement: query
+"#;
+    let (spec, _) = parse_request_yaml(yaml, None).unwrap();
+    let plan = compile_request(&spec, None, &PlanOptions::default()).unwrap();
+    let req = plan.steps[0].render(&plan.new_vu_state()).unwrap();
+    let pairs: Vec<(String, String)> = req
+        .url()
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ("limit".to_owned(), "25".to_owned()),
+            ("q".to_owned(), "hello world".to_owned()),
+            ("sort".to_owned(), "asc".to_owned()),
+            ("api_key".to_owned(), "k123".to_owned()),
+        ]
+    );
+
+    // 2. Intentional duplicate keys in `http.params` when only one copy is in `http.url`.
+    let dup_yaml = r#"
+info:
+  name: Repeated Query
+  type: http
+http:
+  method: GET
+  url: "https://api.example.com/items?tag=a"
+  params:
+    - name: tag
+      value: a
+      type: query
+    - name: tag
+      value: a
+      type: query
+"#;
+    let (dup_spec, _) = parse_request_yaml(dup_yaml, None).unwrap();
+    let dup_plan = compile_request(&dup_spec, None, &PlanOptions::default()).unwrap();
+    let dup_req = dup_plan.steps[0].render(&dup_plan.new_vu_state()).unwrap();
+    assert_eq!(
+        dup_req.url().as_str(),
+        "https://api.example.com/items?tag=a&tag=a"
+    );
+
+    // 3. `curl -G -d b=2 'https://example.com/search?a=1'` preserves distinct query pairs.
+    let curl = parse_curl("curl -G -d b=2 -d b=3 'https://example.com/search?a=1'").unwrap();
+    let curl_plan = compile_request(&curl.request, None, &PlanOptions::default()).unwrap();
+    let curl_req = curl_plan.steps[0]
+        .render(&curl_plan.new_vu_state())
+        .unwrap();
+    assert_eq!(
+        curl_req.url().as_str(),
+        "https://example.com/search?a=1&b=2&b=3"
+    );
+}
+
+#[test]
+fn preserves_braces_in_lowered_js_string_literals_and_guards_zero_timeout() {
+    let yaml = r#"
+info:
+  name: Literal Braces
+  type: http
+http:
+  method: GET
+  url: https://api.example.com/ping
+runtime:
+  scripts:
+    - type: before-request
+      code: bru.setVar("pattern", "{{notAVar}}");
+"#;
+    let (mut spec, _) = parse_request_yaml(yaml, None).unwrap();
+    // Simulate direct caller or `curl --max-time 0` setting `timeout_ms: Some(0)`.
+    spec.settings.timeout_ms = Some(0);
+
+    let plan = compile_request(&spec, None, &PlanOptions::default())
+        .expect("static JS string literal containing `{{...}}` should not fail as missing var");
+    let mut vu = plan.new_vu_state();
+    let (req, outcomes) = plan.steps[0].prepare(&mut vu).unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].value.as_deref(), Some("{{notAVar}}"));
+    assert_eq!(vu.get("pattern").as_deref(), Some("{{notAVar}}"));
+    assert_eq!(req.timeout, None);
 }

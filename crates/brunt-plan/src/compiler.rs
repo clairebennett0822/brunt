@@ -18,7 +18,9 @@ use crate::error::{
     CheckReport, Diagnostic, DiagnosticKind, PlanError, RequestCheck, RequestStatus,
 };
 use crate::script::translate_script;
-use crate::template::{extract_placeholders, find_placeholder_line, render_template};
+use crate::template::{
+    extract_placeholders, find_placeholder_line, render_template, render_template_partial,
+};
 use crate::vars::VarStore;
 
 /// Options controlling environment selection, CLI variable overrides, and
@@ -168,11 +170,49 @@ impl CompiledStep {
 
     /// Attempts to resolve the target host statically from `initial_vars` (useful for
     /// `--allow-host` pre-flight checks).
+    ///
+    /// Resolves statically known variables even when later path/query placeholders
+    /// (such as `{{userId}}`) are populated by an earlier step, while returning `None`
+    /// if the scheme or authority itself depends on a dynamic variable.
     pub fn static_host(&self, initial_vars: &VarStore) -> Option<String> {
-        let vars = self.merged_vars(initial_vars);
-        let rendered_url = render_template(&self.spec.url, &vars).ok()?;
-        let url = Url::parse(&rendered_url).ok()?;
+        let mut vars = self.merged_vars(initial_vars);
+        for action in &self.before_actions {
+            let _ = action.execute_before(&mut vars);
+        }
+        let partial = render_template_partial(&self.spec.url, &vars).ok()?;
+        let scheme_end = partial.find("://")?;
+        let scheme = &partial[..scheme_end];
+        if scheme.contains("{{") {
+            return None;
+        }
+        let after_scheme = &partial[scheme_end + 3..];
+        let auth_end = after_scheme
+            .find(['/', '?', '#'])
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..auth_end];
+        if authority.is_empty() || authority.contains("{{") {
+            return None;
+        }
+        let url = Url::parse(&format!("{scheme}://{authority}/")).ok()?;
         url.host_str().map(str::to_owned)
+    }
+
+    /// Returns all unique populated secret values in scope for this step
+    /// (covering environment, CLI, runtime, collection, folder, and request-level secrets).
+    pub fn secret_values(&self, vu_vars: &VarStore) -> Vec<String> {
+        let merged = self.merged_vars(vu_vars);
+        let mut out = BTreeSet::new();
+        for val in merged.secret_values() {
+            out.insert(val.to_owned());
+            if val.contains("{{") {
+                if let Ok(rendered) = render_template(val, &merged) {
+                    if !rendered.is_empty() {
+                        out.insert(rendered);
+                    }
+                }
+            }
+        }
+        out.into_iter().collect()
     }
 
     /// Layers variables in Bruno precedence order:
@@ -227,6 +267,21 @@ impl ExecutionPlan {
             }
         }
         hosts.into_iter().collect()
+    }
+
+    /// Returns all unique populated secret values across `vu_vars` and every
+    /// compiled step (collection, folder, environment, request, CLI, and runtime).
+    pub fn secret_values(&self, vu_vars: &VarStore) -> Vec<String> {
+        let mut out = BTreeSet::new();
+        for val in vu_vars.secret_values() {
+            out.insert(val.to_owned());
+        }
+        for step in self.setup.iter().chain(self.steps.iter()) {
+            for val in step.secret_values(vu_vars) {
+                out.insert(val);
+            }
+        }
+        out.into_iter().collect()
     }
 }
 
@@ -353,6 +408,9 @@ pub fn compile_request(
         .filter(|d| !d.is_error())
         .collect();
     let step = step.expect("step must exist when no error diagnostics were emitted");
+    for secret in &step.step_secrets {
+        base_vars.mark_secret(secret.clone());
+    }
     Ok(ExecutionPlan {
         setup: Vec::new(),
         steps: vec![step],
@@ -439,10 +497,17 @@ pub fn compile_collection(
         return Err(PlanError::PreFlightFailed(errors));
     }
 
+    let mut initial_vars = base_vars;
+    for step in &steps {
+        for secret in &step.step_secrets {
+            initial_vars.mark_secret(secret.clone());
+        }
+    }
+
     Ok(ExecutionPlan {
         setup: Vec::new(),
         steps,
-        initial_vars: base_vars,
+        initial_vars,
         env_name: env.map(|e| e.name.clone()),
         allow_hosts: collection
             .brunt_config
@@ -580,11 +645,18 @@ fn compile_scenario_inner(
         return (None, report);
     }
 
+    let mut initial_vars = base_vars;
+    for step in compiled_setup.iter().chain(compiled_steps.iter()) {
+        for secret in &step.step_secrets {
+            initial_vars.mark_secret(secret.clone());
+        }
+    }
+
     let warnings = report.warnings().into_iter().cloned().collect();
     let plan = ExecutionPlan {
         setup: compiled_setup,
         steps: compiled_steps,
-        initial_vars: base_vars,
+        initial_vars,
         env_name: env.map(|e| e.name.clone()),
         allow_hosts: cfg.allow_hosts.clone(),
         load: Some(scenario.load.clone()),
@@ -1131,6 +1203,15 @@ fn materialize_request(spec: &RequestSpec, vars: &VarStore) -> Result<HttpReques
         message,
     })?;
 
+    // Avoid duplicating query pairs when Bruno exports mirror enabled `type: query`
+    // parameters into both `http.url` and `http.params`, while still appending distinct
+    // pairs (e.g. `curl -G -d b=2 'https://example.com?a=1'`) and intentional duplicates
+    // declared inside `http.params`.
+    let mut unmatched_existing: Vec<(String, String)> = url
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+
     let mut query_pairs: Vec<(String, String)> = Vec::new();
     for param in spec
         .params
@@ -1139,7 +1220,14 @@ fn materialize_request(spec: &RequestSpec, vars: &VarStore) -> Result<HttpReques
     {
         let name = render_template(&param.name, vars)?;
         let value = render_template(&param.value, vars)?;
-        query_pairs.push((name, value));
+        if let Some(pos) = unmatched_existing
+            .iter()
+            .position(|(ek, ev)| ek == &name && ev == &value)
+        {
+            unmatched_existing.remove(pos);
+        } else {
+            query_pairs.push((name, value));
+        }
     }
     if let ResolvedAuth::ApiKey {
         key,
@@ -1304,7 +1392,11 @@ fn materialize_request(spec: &RequestSpec, vars: &VarStore) -> Result<HttpReques
     let mut http_req = HttpRequest::new(method, url.as_str())?;
     http_req.headers = headers;
     http_req.body = body;
-    http_req.timeout = spec.settings.timeout_ms.map(Duration::from_millis);
+    http_req.timeout = spec
+        .settings
+        .timeout_ms
+        .filter(|&ms| ms > 0)
+        .map(Duration::from_millis);
     http_req.max_redirects = match spec.settings.follow_redirects {
         Some(false) => Some(0),
         _ => spec.settings.max_redirects,

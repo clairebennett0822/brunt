@@ -12,7 +12,9 @@ use crate::vars::VarStore;
 /// How a compiled [`CompiledAction`] computes the value to assign.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ActionValueSource {
-    /// Static or templated string rendered against the VU's [`VarStore`].
+    /// Static literal value (e.g. from a lowered JS literal) assigned verbatim without template expansion.
+    Literal(String),
+    /// Declarative string template rendered against the VU's [`VarStore`].
     Template(String),
     /// Value extracted from the [`HttpResponse`] (JSON path, header, status, etc.).
     Response(ResponseExpr),
@@ -47,13 +49,21 @@ impl CompiledAction {
     pub(crate) fn referenced_vars(&self) -> Vec<String> {
         match &self.source {
             ActionValueSource::Template(tmpl) => extract_placeholders(tmpl),
-            ActionValueSource::Response(_) => Vec::new(),
+            ActionValueSource::Literal(_) | ActionValueSource::Response(_) => Vec::new(),
         }
     }
 
     /// Executes a `before-request` action against `vars`.
     pub(crate) fn execute_before(&self, vars: &mut VarStore) -> Result<ActionOutcome, PlanError> {
         match &self.source {
+            ActionValueSource::Literal(val) => {
+                vars.set(self.target_var.clone(), val.clone());
+                Ok(ActionOutcome {
+                    variable: self.target_var.clone(),
+                    value: Some(val.clone()),
+                    line: self.line,
+                })
+            }
             ActionValueSource::Template(tmpl) => {
                 let rendered = render_template(tmpl, vars)?;
                 vars.set(self.target_var.clone(), rendered.clone());
@@ -79,6 +89,7 @@ impl CompiledAction {
         vars: &mut VarStore,
     ) -> ActionOutcome {
         let value = match &self.source {
+            ActionValueSource::Literal(val) => Some(val.clone()),
             ActionValueSource::Template(tmpl) => render_template(tmpl, vars).ok(),
             ActionValueSource::Response(expr) => {
                 evaluate_response_expr(expr, response, parsed_body).map(|v| v.to_var_string())

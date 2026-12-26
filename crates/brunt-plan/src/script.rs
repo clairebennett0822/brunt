@@ -167,36 +167,21 @@ fn split_statements(code: &str) -> Result<Vec<Statement>, (usize, String)> {
             continue;
         }
 
-        // Quoted string literal
+        // Quoted string literal (`'...'` or `"..."`)
         if b == b'\'' || b == b'"' {
             if stmt_start_line.is_none() {
                 stmt_start_line = Some(line_offset);
             }
-            let quote = b;
-            let start_line = line_offset;
-            current.push(quote as char);
-            i += 1;
-            let mut escaped = false;
-            let mut closed = false;
-            while i < bytes.len() {
-                let ch = code[i..].chars().next().unwrap();
-                current.push(ch);
-                i += ch.len_utf8();
-                if ch == '\n' {
-                    line_offset += 1;
-                }
-                if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch as u32 == u32::from(quote) {
-                    closed = true;
-                    break;
-                }
+            consume_quoted_string(code, &mut i, &mut current, &mut line_offset, b)?;
+            continue;
+        }
+
+        // JS backtick template literal (`` `...` ``, including `${...}` interpolations)
+        if b == b'`' {
+            if stmt_start_line.is_none() {
+                stmt_start_line = Some(line_offset);
             }
-            if !closed {
-                return Err((start_line, "unterminated string literal".to_owned()));
-            }
+            consume_template_literal(code, &mut i, &mut current, &mut line_offset)?;
             continue;
         }
 
@@ -260,6 +245,138 @@ fn split_statements(code: &str) -> Result<Vec<Statement>, (usize, String)> {
 
     flush_statement(&mut current, &mut stmt_start_line, &mut statements);
     Ok(statements)
+}
+
+fn consume_quoted_string(
+    code: &str,
+    i: &mut usize,
+    current: &mut String,
+    line_offset: &mut usize,
+    quote: u8,
+) -> Result<(), (usize, String)> {
+    let bytes = code.as_bytes();
+    let start_line = *line_offset;
+    current.push(quote as char);
+    *i += 1;
+    let mut escaped = false;
+    while *i < bytes.len() {
+        let ch = code[*i..].chars().next().unwrap();
+        current.push(ch);
+        *i += ch.len_utf8();
+        if ch == '\n' {
+            *line_offset += 1;
+        }
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch as u32 == u32::from(quote) {
+            return Ok(());
+        }
+    }
+    Err((start_line, "unterminated string literal".to_owned()))
+}
+
+fn consume_template_literal(
+    code: &str,
+    i: &mut usize,
+    current: &mut String,
+    line_offset: &mut usize,
+) -> Result<(), (usize, String)> {
+    let bytes = code.as_bytes();
+    let start_line = *line_offset;
+    current.push('`');
+    *i += 1;
+
+    while *i < bytes.len() {
+        let b = bytes[*i];
+        if b == b'\\' {
+            current.push('\\');
+            *i += 1;
+            if *i < bytes.len() {
+                let ch = code[*i..].chars().next().unwrap();
+                current.push(ch);
+                *i += ch.len_utf8();
+                if ch == '\n' {
+                    *line_offset += 1;
+                }
+            }
+            continue;
+        }
+        if b == b'`' {
+            current.push('`');
+            *i += 1;
+            return Ok(());
+        }
+        if b == b'$' && *i + 1 < bytes.len() && bytes[*i + 1] == b'{' {
+            current.push_str("${");
+            *i += 2;
+            let mut depth = 1usize;
+            while *i < bytes.len() && depth > 0 {
+                let ib = bytes[*i];
+                if ib == b'\'' || ib == b'"' {
+                    consume_quoted_string(code, i, current, line_offset, ib)?;
+                    continue;
+                }
+                if ib == b'`' {
+                    consume_template_literal(code, i, current, line_offset)?;
+                    continue;
+                }
+                if ib == b'/' && *i + 1 < bytes.len() && bytes[*i + 1] == b'/' {
+                    *i += 2;
+                    while *i < bytes.len() && bytes[*i] != b'\n' {
+                        *i += 1;
+                    }
+                    continue;
+                }
+                if ib == b'/' && *i + 1 < bytes.len() && bytes[*i + 1] == b'*' {
+                    let comment_start = *line_offset;
+                    *i += 2;
+                    let mut closed = false;
+                    while *i + 1 < bytes.len() {
+                        if bytes[*i] == b'\n' {
+                            *line_offset += 1;
+                        }
+                        if bytes[*i] == b'*' && bytes[*i + 1] == b'/' {
+                            *i += 2;
+                            closed = true;
+                            break;
+                        }
+                        *i += 1;
+                    }
+                    if !closed {
+                        return Err((comment_start, "unterminated block comment".to_owned()));
+                    }
+                    continue;
+                }
+                let ch = code[*i..].chars().next().unwrap();
+                current.push(ch);
+                *i += ch.len_utf8();
+                if ch == '\n' {
+                    *line_offset += 1;
+                } else if ch == '{' {
+                    depth += 1;
+                } else if ch == '}' {
+                    depth -= 1;
+                }
+            }
+            if depth != 0 {
+                return Err((
+                    start_line,
+                    "unterminated template literal interpolation".to_owned(),
+                ));
+            }
+            continue;
+        }
+        let ch = code[*i..].chars().next().unwrap();
+        current.push(ch);
+        *i += ch.len_utf8();
+        if ch == '\n' {
+            *line_offset += 1;
+        }
+    }
+
+    Err((start_line, "unterminated template literal".to_owned()))
 }
 
 fn flush_statement(current: &mut String, start_line: &mut Option<usize>, out: &mut Vec<Statement>) {
@@ -335,9 +452,9 @@ fn try_parse_set_var(
         return Err("missing value argument in `bru.setVar(...)`".to_owned());
     }
 
-    // 1. Static literal (`"foo"`, `'bar'`, `true`, `false`, `123`).
+    // 1. Static literal (`"foo"`, `'bar'`, `true`, `false`, `123`) — stored verbatim, never expanded as a Bruno template.
     if let Some(lit) = try_parse_static_literal(value_expr)? {
-        return Ok(Some((var_name, ActionValueSource::Template(lit))));
+        return Ok(Some((var_name, ActionValueSource::Literal(lit))));
     }
 
     // 2. Response expression (`res.body.token`, `res.getBody().id`, `res.headers['x-token']`, alias).
@@ -458,7 +575,25 @@ bru.setVar("url", "https://example.com/a;b");
         assert_eq!(actions[2].target_var, "url");
         assert_eq!(
             actions[2].source,
-            ActionValueSource::Template("https://example.com/a;b".to_owned())
+            ActionValueSource::Literal("https://example.com/a;b".to_owned())
+        );
+    }
+
+    #[test]
+    fn treats_js_template_literals_with_apostrophes_as_unsupported_statements() {
+        let s = script(
+            ScriptPhase::AfterResponse,
+            "bru.setVar(\"ok\", res.body.id);\nconst msg = `user's id: ${res.body.id}`;",
+            40,
+        );
+        let diags = translate_script(&s, None).unwrap_err();
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].kind, DiagnosticKind::UnsupportedScript);
+        assert_eq!(diags[0].line, Some(41));
+        assert!(
+            diags[0].message.contains("unsupported script statement"),
+            "unexpected message: {}",
+            diags[0].message
         );
     }
 

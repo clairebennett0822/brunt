@@ -14,7 +14,7 @@ If your API requests already live in Git as [Bruno](https://www.usebruno.com/) (
 
 - **Zero-migration load testing** — Run single OpenCollection YAML requests, whole directories, `curl` commands, direct URLs, or multi-step `brunt.yml` scenarios (per-VU `setup` excluded from stats, folder/collection auth inheritance, declarative `runtime.actions` & `assertions`, and static `bru.setVar` lowering).
 - **Trustworthy latency numbers** — Fixed-concurrency (`-c`) and fixed-arrival-rate (`--rate`) load models with **coordinated omission correction enabled by default**, `HdrHistogram` percentiles, per-VU cookie/variable isolation, warmup exclusion, and client-bottleneck warnings.
-- **In-place failure debugging** — Live `ratatui` terminal dashboard where `[Enter]` inspects redacted failing request/response samples, `[e]` opens the YAML in `$EDITOR` and resends the full scenario step immediately, and `[+/-]` adjusts virtual users on the fly.
+- **In-place failure debugging** — Live `ratatui` terminal dashboard with throughput, latency distribution, and `--fail-if` results, where `[Enter]` inspects redacted failing request/response samples grouped by reason, `[e]` opens the YAML in `$EDITOR` and resends the full scenario step immediately, and `[+/-]` adjusts virtual users on the fly.
 - **CI-ready regression gates** — Auto-disables TUI when piped or in CI, exports structured JSON reports (`--json` or `-o report.json`), diffs against baselines (`brunt compare`), and evaluates `--fail-if` thresholds with deterministic exit codes (`0` pass, `1` threshold failed, `2` usage/setup error).
 - **Safe by default** — Refuses to load test remote hosts unless explicitly allowed via `--allow-host` or `allow_hosts` in `brunt.yml`, and redacts sensitive headers, tokens, query params, and secrets across output, failure samples, and JSON reports.
 
@@ -77,7 +77,8 @@ brunt compare main.json now.json
 
 In an interactive terminal, `brunt load` launches a live dashboard automatically (disabled when piped, with `--json`, or when `CI` is set):
 
-- `Enter` — Open the redacted failure sample inspector
+- `Enter` — Open the redacted failure inspector, which groups failures by step and reason
+- `↑` / `↓` and `←` / `→` — Select a reason, and one of its samples
 - `e` — Open the failing request YAML in `$VISUAL`/`$EDITOR` and resend immediately
 - `+` / `-` — Adjust active virtual users while running
 - `q` / `Ctrl-C` — Stop early and print the final summary report

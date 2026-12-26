@@ -11,11 +11,11 @@ use brunt_plan::{
     compile_scenario,
 };
 use brunt_report::{
-    EXIT_OK, EXIT_USAGE_ERROR, LoadModelReport, LoadReport, RunConfigReport, ThresholdExpr,
-    compare_reports, evaluate_thresholds, format_comparison_text, format_text_report,
-    format_threshold_report,
+    EXIT_OK, EXIT_USAGE_ERROR, LoadModelReport, LoadReport, RunConfigReport, ThresholdEvaluation,
+    ThresholdExpr, ThresholdStatus, compare_reports, evaluate_thresholds, format_comparison_text,
+    format_text_report, format_threshold_report,
 };
-use brunt_tui::{Options, Reload};
+use brunt_tui::{Options, Reload, Verdict};
 use tokio::runtime::Runtime;
 
 use crate::check::detect_legacy_bru_message;
@@ -59,8 +59,16 @@ fn try_run(args: &LoadArgs) -> Result<u8, String> {
         eprintln!("warning: {warning}");
     }
 
-    let result = execute(args, &target, test, &config, &runtime)?;
-    let report = build_report(args, target, environment, &config, &result);
+    let measure = |result: &LoadResult| {
+        let (target, environment) = (target.clone(), environment.clone());
+        measured(args, target, environment, &config, result)
+    };
+    let judge = |result: &LoadResult| match &rules[..] {
+        [] => Vec::new(),
+        rules => judge(rules, &measure(result), baseline.as_ref()),
+    };
+    let result = execute(args, &target, test, &config, &runtime, &judge)?;
+    let report = with_details(measure(&result), &config, &result);
     if let Some(output_path) = &args.output {
         report
             .write_json_file(output_path)
@@ -105,6 +113,7 @@ fn execute(
     test: LoadTest,
     config: &LoadConfig,
     runtime: &Runtime,
+    judge: &dyn Fn(&LoadResult) -> Vec<Verdict>,
 ) -> Result<LoadResult, String> {
     let title = args.scenario.as_deref().unwrap_or(target).to_owned();
     let interactive = !args.json && !is_ci() && brunt_tui::is_available();
@@ -116,6 +125,7 @@ fn execute(
         let options = Options {
             title,
             reload: reload(args, config),
+            judge,
         };
         brunt_tui::run(&handle, runtime.handle(), options)
             .map_err(|err| format!("could not show the dashboard: {err}"))?;
@@ -352,7 +362,31 @@ fn load_config(args: &LoadArgs, plan: &ExecutionPlan) -> LoadConfig {
     config
 }
 
-fn build_report(
+/// Checks the rules during a test like after it.
+fn judge(
+    rules: &[ThresholdExpr],
+    report: &LoadReport,
+    baseline: Option<&LoadReport>,
+) -> Vec<Verdict> {
+    // Fails only for rules that lack their baseline, which are sorted out before
+    // the test.
+    let Ok(thresholds) = evaluate_thresholds(rules, report, baseline) else {
+        return Vec::new();
+    };
+    let started = report.config.elapsed_ms > 0;
+    let verdict = |rule: ThresholdEvaluation| Verdict {
+        passed: match rule.status {
+            ThresholdStatus::Unavailable { .. } => None,
+            _ => started.then(|| rule.passed()),
+        },
+        rule: rule.expression,
+        details: rule.message,
+    };
+    thresholds.results.into_iter().map(verdict).collect()
+}
+
+/// The part of the report that the rules are about.
+fn measured(
     args: &LoadArgs,
     target: String,
     environment: Option<String>,
@@ -381,7 +415,11 @@ fn build_report(
         .iter()
         .map(|step| (&*step.name, &step.stats))
         .collect();
-    let mut report = LoadReport::from_stats(run, &result.summary(), &steps)
+    LoadReport::from_stats(run, &result.summary(), &steps)
+}
+
+fn with_details(report: LoadReport, config: &LoadConfig, result: &LoadResult) -> LoadReport {
+    let mut report = report
         .with_now_timestamp()
         .with_failure_samples(&result.failures);
     if let Some(warning) = &result.client_bottleneck {
@@ -394,4 +432,35 @@ fn build_report(
         report = report.with_warning("the test was stopped before its configured end");
     }
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use brunt_stats::{ErrorKind, Stats};
+
+    use super::*;
+
+    #[test]
+    fn rules_are_judged_as_soon_as_there_is_something_to_compare() {
+        let rules = ["p99 > 300ms", "error_rate > 1%"].map(|r| ThresholdExpr::parse(r).unwrap());
+        let judge = |stats: &Stats, elapsed_ms| {
+            let run = RunConfigReport {
+                target: "list.yml".into(),
+                scenario: None,
+                environment: None,
+                load_model: LoadModelReport::FixedConcurrency { vus: 1 },
+                configured_duration_ms: 1000,
+                warmup_ms: 0,
+                elapsed_ms,
+            };
+            let verdicts = judge(&rules, &LoadReport::from_stats(run, stats, &[]), None);
+            verdicts.into_iter().map(|v| v.passed).collect::<Vec<_>>()
+        };
+        let mut stats = Stats::default();
+        assert_eq!(judge(&stats, 0), [None, None]);
+        stats.record_failure(ErrorKind::Timeout);
+        assert_eq!(judge(&stats, 100), [None, Some(false)]);
+        stats.record_success(Duration::from_millis(20));
+        assert_eq!(judge(&stats, 200), [Some(true), Some(false)]);
+    }
 }

@@ -124,6 +124,15 @@ impl Stats {
         self.latency_of(|latency| latency.mean().round() as u64)
     }
 
+    /// Latencies of successful requests from lowest to highest, each with the
+    /// number of requests that took this long.
+    pub fn latencies(&self) -> impl Iterator<Item = (Duration, u64)> + '_ {
+        self.latency.iter_recorded().map(|recorded| {
+            let latency = Duration::from_micros(recorded.value_iterated_to());
+            (latency, recorded.count_at_value())
+        })
+    }
+
     fn latency_of(&self, micros: impl Fn(&Histogram<u64>) -> u64) -> Option<Duration> {
         (!self.latency.is_empty()).then(|| Duration::from_micros(micros(&self.latency)))
     }
@@ -151,6 +160,19 @@ mod tests {
         assert_close(stats.min(), Duration::from_millis(1));
         assert_close(stats.max(), Duration::from_millis(1000));
         assert_close(stats.mean(), Duration::from_micros(500_500));
+    }
+
+    #[test]
+    fn lists_latencies_from_lowest_to_highest() {
+        let mut stats = Stats::default();
+        assert_eq!(stats.latencies().count(), 0);
+        for millis in [20, 5, 20] {
+            stats.record_success(Duration::from_millis(millis));
+        }
+        let (latencies, counts): (Vec<_>, Vec<_>) = stats.latencies().unzip();
+        assert_eq!(counts, [1, 2]);
+        assert_close(Some(latencies[0]), Duration::from_millis(5));
+        assert_close(Some(latencies[1]), Duration::from_millis(20));
     }
 
     #[test]

@@ -10,6 +10,7 @@
 mod app;
 mod editor;
 mod history;
+mod plot;
 mod text;
 mod ui;
 
@@ -17,7 +18,7 @@ use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::time::Duration;
 
-use brunt_engine::{LoadHandle, LoadTest, Phase, Replay};
+use brunt_engine::{LoadHandle, LoadResult, LoadTest, Phase, Replay};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use tokio::runtime::Handle;
@@ -31,12 +32,26 @@ const TICK: Duration = Duration::from_millis(200);
 /// Compiles the test again from its files, to resend an edited request.
 pub type Reload = Box<dyn Fn() -> Result<LoadTest, String>>;
 
+/// Whether the test meets one of its rules, going by the measurements so far.
+#[derive(Debug, Clone)]
+pub struct Verdict {
+    /// The rule as the user wrote it, such as `p99 > 300ms`.
+    pub rule: String,
+    /// What was measured, such as `p99 is 25ms (fail if > 300ms)`.
+    pub details: String,
+    /// Missing as long as there is nothing to compare with the rule. By the end
+    /// of the test, that counts as a failure.
+    pub passed: Option<bool>,
+}
+
 /// What to show besides the measurements.
-pub struct Options {
+pub struct Options<'a> {
     /// Name of the scenario or request under test.
     pub title: String,
     /// Without it, requests cannot be edited and sent again.
     pub reload: Option<Reload>,
+    /// Checks the rules of the test. Called for every update of the screen.
+    pub judge: &'a dyn Fn(&LoadResult) -> Vec<Verdict>,
 }
 
 /// Whether there is a terminal to draw to and to read keys from.
@@ -48,7 +63,7 @@ pub fn is_available() -> bool {
 /// test is aborted. Blocks the current thread, so `runtime` needs others.
 ///
 /// When the test is over, the dashboard stays open to inspect the failures.
-pub fn run(load: &LoadHandle, runtime: &Handle, options: Options) -> io::Result<()> {
+pub fn run(load: &LoadHandle, runtime: &Handle, options: Options<'_>) -> io::Result<()> {
     let mut terminal = ratatui::try_init()?;
     let outcome = show(&mut terminal, load, runtime, options);
     let restored = ratatui::try_restore();
@@ -59,7 +74,7 @@ fn show(
     terminal: &mut DefaultTerminal,
     load: &LoadHandle,
     runtime: &Handle,
-    options: Options,
+    options: Options<'_>,
 ) -> io::Result<()> {
     let mut app = App::new(options.title, load.config(), options.reload.is_some());
     // Holds at most one request. Dropping the set cancels it.
@@ -69,7 +84,9 @@ fn show(
         if phase == Phase::Aborted {
             return Ok(());
         }
-        app.update(phase, load.vus(), load.snapshot());
+        let result = load.snapshot();
+        let verdicts = (options.judge)(&result);
+        app.update(phase, load.vus(), result, verdicts);
         if let Some(outcome) = sending.try_join_next() {
             app.show_resent(outcome.unwrap_or_else(|err| Err(err.to_string())));
         }

@@ -32,6 +32,7 @@ brunt-tui = { path = "crates/brunt-tui" }
 
 bytes = "1"
 cookie_store = { version = "0.22", default-features = false }
+hdrhistogram = { version = "7", default-features = false }
 http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "http2"] }

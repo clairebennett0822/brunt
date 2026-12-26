@@ -646,13 +646,17 @@ fn split_expression(raw: &str) -> Result<(&str, CompareOp, &str), ReportError> {
         let b = bytes[i];
         if let Some(q) = in_quote {
             if b == b'\\' && i + 1 < bytes.len() {
-                i += 2;
+                let escaped = raw[i + 1..].chars().next().unwrap();
+                i += 1 + escaped.len_utf8();
                 continue;
             }
             if b == q {
                 in_quote = None;
+                i += 1;
+                continue;
             }
-            i += 1;
+            let ch = raw[i..].chars().next().unwrap();
+            i += ch.len_utf8();
             continue;
         }
 
@@ -756,8 +760,9 @@ fn parse_step_arg<'a>(raw: &str, rest: &'a str) -> Result<(String, &'a str), Rep
         let mut closed = false;
         while i < bytes.len() {
             if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                name.push(bytes[i + 1] as char);
-                i += 2;
+                let escaped = trimmed[i + 1..].chars().next().unwrap();
+                name.push(escaped);
+                i += 1 + escaped.len_utf8();
                 continue;
             }
             if bytes[i] == quote {
@@ -1080,6 +1085,11 @@ mod tests {
         assert_eq!(step.selector.metric, MetricKind::P99_9);
         assert_eq!(step.op, CompareOp::Ge);
         assert_eq!(step.target, ThresholdTarget::DurationMs(1500.0));
+
+        // Escaped non-ASCII UTF-8 characters inside quoted step names must not split codepoints.
+        let utf8_step = ThresholdExpr::parse("step(\"caf\\é/order.yml\").p99 > 100ms").unwrap();
+        assert_eq!(utf8_step.selector.step.as_deref(), Some("café/order.yml"));
+        assert_eq!(utf8_step.selector.metric, MetricKind::P99);
 
         let compound = ThresholdExpr::parse("max > 1m30s").unwrap();
         assert_eq!(compound.target, ThresholdTarget::DurationMs(90_000.0));

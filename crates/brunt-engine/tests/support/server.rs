@@ -5,10 +5,16 @@
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+
+// The server must be as precise as the engine it is compared with.
+#[path = "../../src/timer.rs"]
+mod timer;
+
+use timer::Timer;
 
 pub struct Received {
     /// Number of requests the server received before this one.
@@ -50,16 +56,23 @@ where
 {
     let handler = Arc::new(handler);
     let count = Arc::new(AtomicUsize::new(0));
+    let timer = Arc::new(Timer::new());
     loop {
         let (socket, _) = listener.accept().await?;
         let handler = Arc::clone(&handler);
         let count = Arc::clone(&count);
+        let timer = Arc::clone(&timer);
         // An error only means that the client closed the connection.
-        tokio::spawn(async move { answer(socket, &*handler, &count).await });
+        tokio::spawn(async move { answer(socket, &*handler, &count, &timer).await });
     }
 }
 
-async fn answer<H>(mut socket: TcpStream, handler: &H, count: &AtomicUsize) -> io::Result<()>
+async fn answer<H>(
+    mut socket: TcpStream,
+    handler: &H,
+    count: &AtomicUsize,
+    timer: &Timer,
+) -> io::Result<()>
 where
     H: Fn(Received) -> Reply,
 {
@@ -75,6 +88,7 @@ where
                 return Ok(());
             }
         };
+        let received = Instant::now();
         let head = String::from_utf8_lossy(&buffer[..end]).into_owned();
         buffer.drain(..end);
         let reply = handler(Received {
@@ -82,7 +96,7 @@ where
             head,
         });
         if !reply.delay.is_zero() {
-            wait(reply.delay).await;
+            timer.sleep_until(received + reply.delay).await;
         }
         let Reply {
             status,
@@ -94,15 +108,5 @@ where
         let message =
             format!("HTTP/1.1 {status} Test\r\ncontent-length: {length}\r\n{headers}\r\n{body}");
         socket.write_all(message.as_bytes()).await?;
-    }
-}
-
-async fn wait(delay: Duration) {
-    if cfg!(windows) {
-        // Tokio's timers are up to 16 ms late there, unlike those of threads.
-        let waited = tokio::task::spawn_blocking(move || std::thread::sleep(delay)).await;
-        waited.expect("sleeping does not panic");
-    } else {
-        tokio::time::sleep(delay).await;
     }
 }

@@ -7,6 +7,7 @@ use std::time::Duration;
 use brunt_engine::{LoadConfig, LoadModel, LoadResult, LoadTest};
 use support::server::{Received, Reply};
 use support::{plan, start_server};
+use tokio::sync::Mutex;
 
 const BASELINE: Duration = Duration::from_millis(20);
 const STALL: Duration = Duration::from_secs(1);
@@ -43,11 +44,15 @@ fn assert_latency(actual: Option<Duration>, expected: Duration) {
     );
 }
 
+/// These tests measure time, so they must not compete for the CPU.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
+
 /// One virtual user cannot send while the server stalls, so the requests that
 /// became due in the meantime have to wait. The correct latencies follow from
 /// the server's behavior alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn fixed_rate_corrects_coordinated_omission() {
+    let _alone = ONE_AT_A_TIME.lock().await;
     const RPS: u64 = 20;
     // Enough to catch up after the first stall and to end before the second.
     const REQUESTS: u64 = 75;
@@ -94,6 +99,7 @@ async fn fixed_rate_corrects_coordinated_omission() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn enough_virtual_users_keep_the_rate_during_stalls() {
+    let _alone = ONE_AT_A_TIME.lock().await;
     let model = LoadModel::FixedRate {
         rps: 200,
         max_vus: 40,
@@ -111,6 +117,7 @@ async fn enough_virtual_users_keep_the_rate_during_stalls() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn fixed_concurrency_sends_back_to_back() {
+    let _alone = ONE_AT_A_TIME.lock().await;
     let model = LoadModel::FixedConcurrency { vus: 10 };
     let config = LoadConfig {
         warmup: Duration::from_millis(500),

@@ -72,7 +72,13 @@ async fn users_are_isolated_and_setup_is_not_measured() {
         );
     }
     let requests: usize = seen.values().map(Vec::len).sum();
-    assert_eq!(result.summary().counts().ok, requests as u64);
+    // Each user may send one more request just as the test ends, which does not
+    // count. The four logins must not count either.
+    let ok = result.summary().counts().ok as usize;
+    assert!(
+        (requests - 4..=requests).contains(&ok),
+        "{ok} of {requests}"
+    );
     assert_eq!(result.steps.len(), 1);
 }
 

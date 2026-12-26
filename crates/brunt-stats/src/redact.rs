@@ -24,6 +24,58 @@ const SECRET_WORDS: [&str; 14] = [
     "token",
 ];
 
+/// Replaces every occurrence of the `secrets` themselves, also when they are
+/// escaped as in URLs, forms, or JSON.
+///
+/// If `text` was `truncated`, a secret cut off at the end is replaced too.
+pub(crate) fn redact_values(text: &str, secrets: &[&str], truncated: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(next) = text[at..].chars().next() {
+        let end = secrets
+            .iter()
+            .filter_map(|secret| match_secret(text, at, secret, truncated))
+            .max();
+        if let Some(end) = end {
+            out.push_str(REDACTED);
+            at = end;
+        } else {
+            out.push(next);
+            at += next.len_utf8();
+        }
+    }
+    out
+}
+
+/// Index after `secret` if it starts at `start`.
+fn match_secret(text: &str, start: usize, secret: &str, truncated: bool) -> Option<usize> {
+    if secret.is_empty() {
+        return None;
+    }
+    if text[start..].starts_with(secret) {
+        return Some(start + secret.len());
+    }
+    let bytes = text.as_bytes();
+    let mut at = start;
+    for &expected in secret.as_bytes() {
+        at += match &bytes[at..] {
+            [] => return truncated.then_some(at),
+            [b'%', high, low, ..] if hex_byte(*high, *low) == Some(expected) => 3,
+            [b'%'] | [b'%', _] if truncated => return Some(bytes.len()),
+            [b'\\', escaped, ..] if *escaped == expected => 2,
+            [b'+', ..] if expected == b' ' => 1,
+            [byte, ..] if *byte == expected => 1,
+            _ => return None,
+        };
+    }
+    Some(at)
+}
+
+fn hex_byte(high: u8, low: u8) -> Option<u8> {
+    let digit = |byte: u8| char::from(byte).to_digit(16);
+    u8::try_from(digit(high)? * 16 + digit(low)?).ok()
+}
+
 fn is_secret(name: &str) -> bool {
     let name: String = name
         .chars()
@@ -206,6 +258,24 @@ fn value_end(json: &[u8], start: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_values() {
+        let secrets = ["p&s /\"é", "abc", "abcdef", ""];
+        for (text, expected) in [
+            ("x p&s /\"é y", "x [REDACTED] y"),
+            ("?q=p%26s+%2f%22%C3%A9&n=1", "?q=[REDACTED]&n=1"),
+            (r#"{"q":"p&s \/\"é"}"#, r#"{"q":"[REDACTED]"}"#),
+            // The longest secret wins, so no part of it is left over.
+            ("1abcdef2abc3", "1[REDACTED]2[REDACTED]3"),
+            ("p&s é ab", "p&s é ab"),
+        ] {
+            assert_eq!(redact_values(text, &secrets, false), expected);
+        }
+        for cut_off in ["n=1 ab", "n=1 p%26s%2", "n=1 p&"] {
+            assert_eq!(redact_values(cut_off, &secrets, true), "n=1 [REDACTED]");
+        }
+    }
 
     #[test]
     fn headers() {

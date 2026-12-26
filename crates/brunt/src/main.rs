@@ -3,12 +3,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use brunt_collection::HttpMethod;
-use brunt_engine::can_start;
 use brunt_http::PhaseTimings;
-use brunt_plan::ExecutionPlan;
 use brunt_report::{
     EXIT_OK, EXIT_USAGE_ERROR, LoadReport, ThresholdExpr, compare_reports, evaluate_thresholds,
-    format_comparison_text, format_summary,
+    format_comparison_text,
 };
 use brunt_tui::DashboardHeader;
 
@@ -34,15 +32,7 @@ fn main() -> ExitCode {
                     counts: Default::default(),
                 },
             );
-            let dummy = ExecutionPlan::default();
-            if let Some(counts) = can_start(&dummy) {
-                eprintln!(
-                    "brunt {cmd}: not yet implemented ({})",
-                    format_summary(counts)
-                );
-            } else {
-                eprintln!("brunt {cmd}: not yet implemented");
-            }
+            eprintln!("brunt {cmd}: not yet implemented");
             ExitCode::from(EXIT_USAGE_ERROR)
         }
         Some(other) => {

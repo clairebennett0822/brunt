@@ -203,6 +203,30 @@ async fn stops_at_the_redirect_limit() {
 }
 
 #[tokio::test]
+async fn does_not_contact_hosts_that_are_not_allowed() {
+    let server = MockServer::start().await;
+    Mock::given(path("/away"))
+        .respond_with(
+            ResponseTemplate::new(302).insert_header("location", "http://elsewhere.test/"),
+        )
+        .mount(&server)
+        .await;
+    let config = ClientConfig {
+        allow_hosts: Some(Vec::new()),
+        ..ClientConfig::default()
+    };
+    let mut session = client(config).session();
+    let away = format!("{}/away", server.uri());
+    for url in ["http://elsewhere.test/", &away] {
+        let err = session.send(get(url)).await.unwrap_err();
+        assert!(
+            matches!(&err, HttpError::HostNotAllowed { host } if host == "elsewhere.test"),
+            "{err}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn requests_override_the_redirect_limit() {
     let server = MockServer::start().await;
     for (from, to) in [("/a", "/b"), ("/b", "/c")] {

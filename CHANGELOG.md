@@ -1,0 +1,33 @@
+# Changelog
+
+All notable changes to `brunt` are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- **Collection & input parsers (`brunt-collection`)**:
+  - OpenCollection YAML parser (`opencollection.yml`, `folder.yml`, request `.yml`, `environments/*.yml`) with collection/folder/request auth, header, and variable inheritance.
+  - `curl` command parser supporting headers, cookies, basic auth, query/body/multipart flags, multi-line continuations, and quoting.
+  - Optional `brunt.yml` scenario config (`setup`, `steps`, `load`, `fail_if`, `allow_hosts`).
+  - Resilient handling for real-world Bruno OpenCollection exports (typed variable mappings, `extensions.ignore`, non-OpenCollection YAML skipping, and actionable legacy `.bru` guidance).
+- **Execution planning & pre-flight checks (`brunt-plan`)**:
+  - Variable template resolution, built-in Bruno dynamic placeholders (`{{$guid}}`, `{{$timestamp}}`, `{{$randomInt}}`, etc.), declarative `runtime.actions` & `assertions`, and static lowering for simple `bru.setVar` / `bru.setEnvVar` scripts.
+  - Fail-fast `brunt check` diagnostics reporting unsupported scripts/features with file paths and line numbers.
+- **Shared HTTP transport (`brunt-http`)**:
+  - `hyper` + `rustls` HTTP/1.1 and HTTP/2 client shared identically by `brunt send` and `brunt load`.
+  - Per-phase timings (DNS, TCP connect, TLS handshake, TTFB, total), per-session cookie jars, redirect limits, per-request timeout overrides, and remote-host allowlist enforcement.
+- **Load engine & statistics (`brunt-engine`, `brunt-stats`)**:
+  - Fixed-concurrency (`-c`) and fixed-arrival-rate (`--rate`) schedulers with coordinated omission correction enabled by default.
+  - Per-VU variable/cookie isolation, `setup` exclusion, warmup exclusion, live VU scaling, client-bottleneck detection, and Windows high-resolution timer thread.
+  - `HdrHistogram` latency aggregation (separating failures from success latency), structured error taxonomy, and secret-redacted failure sample buffers.
+- **Live TUI & CLI (`brunt-tui`, `brunt-report`, `brunt`)**:
+  - `ratatui` live dashboard with real-time RPS, percentiles, per-second latency chart, per-step table, `[Enter]` failure inspector, `[e]` edit-and-resend in `$EDITOR`, and `[+/-]` live VU adjustment.
+  - Subcommands `brunt check`, `brunt send`, `brunt load` (including `-o/--output`, `--timeout`, `--connect-timeout`, `--max-redirects`, `--http1`/`--http2`, `--no-coordinated-omission`, `--show-secrets`), and `brunt compare`.
+  - Structured JSON reports, baseline diffing, and `--fail-if` CI gates with deterministic exit codes (`0`, `1`, `2`).
+- **Examples, benchmarks, and release tooling**:
+  - Runnable multi-step example collection in `examples/shop/`.
+  - Reproducible benchmark harness (`scripts/bench.sh`) and documented results against `oha` and `wrk` (`docs/benchmarks.md`).
+  - Cross-platform CI (`ubuntu-latest`, `macos-latest`, `windows-latest`, MSRV 1.85), release workflow, and Homebrew formula template.

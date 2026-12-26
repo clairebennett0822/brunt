@@ -28,6 +28,7 @@ jobs:
         run: |
           cargo run --locked -p brunt -- check examples/shop --scenario checkout
           node examples/shop/server.mjs &
+          trap "kill $!" EXIT
           curl --silent --retry 10 --retry-connrefused --retry-delay 1 --output /dev/null http://127.0.0.1:8080/
           cargo run --locked -p brunt -- load examples/shop --scenario checkout --duration 3s
 

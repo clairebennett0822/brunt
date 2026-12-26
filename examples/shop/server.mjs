@@ -6,6 +6,10 @@ import { createServer } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const port = Number(process.argv[2] ?? 8080);
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  console.error(`\`${process.argv[2]}\` is not a port. Use a number from 1 to 65535.`);
+  process.exit(1);
+}
 // Must match `environments/local.yml`.
 const user = "alice";
 const password = "demo-password";

@@ -10,6 +10,8 @@ pub enum HttpError {
     InvalidRequest(String),
     #[error("could not load TLS configuration: {0}")]
     TlsConfig(#[source] tokio_rustls::rustls::Error),
+    #[error("{host} is not an allowed host")]
+    HostNotAllowed { host: String },
     #[error("could not resolve {host}: {source}")]
     Dns { host: String, source: io::Error },
     #[error("could not connect to {host}: {source}")]

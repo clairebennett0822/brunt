@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -46,6 +47,29 @@ pub struct ClientConfig {
     pub max_redirects: usize,
     /// Certificate authorities to trust in addition to the system's.
     pub extra_root_certs: Vec<CertificateDer<'static>>,
+    /// Hosts that may be contacted besides this machine, or `None` for any.
+    /// Redirects to other hosts are not followed either.
+    pub allow_hosts: Option<Vec<String>>,
+}
+
+impl ClientConfig {
+    /// Whether requests may go to `host`, given as in [`Url::host_str`].
+    pub fn allows_host(&self, host: &str) -> bool {
+        match &self.allow_hosts {
+            None => true,
+            Some(allowed) => {
+                is_this_machine(host) || allowed.iter().any(|name| name.eq_ignore_ascii_case(host))
+            }
+        }
+    }
+}
+
+fn is_this_machine(host: &str) -> bool {
+    let address = host.trim_start_matches('[').trim_end_matches(']');
+    match address.parse::<IpAddr>() {
+        Ok(ip) => ip.is_loopback() || ip.is_unspecified(),
+        Err(_) => host == "localhost" || host.ends_with(".localhost"),
+    }
 }
 
 impl Default for ClientConfig {
@@ -56,6 +80,7 @@ impl Default for ClientConfig {
             connect_timeout: Duration::from_secs(10),
             max_redirects: 5,
             extra_root_certs: Vec::new(),
+            allow_hosts: None,
         }
     }
 }
@@ -174,6 +199,10 @@ impl Session {
 
     /// Sends one request and reads its response, without following redirects.
     async fn exchange(&mut self, request: &HttpRequest) -> Result<Hop, HttpError> {
+        let host = request.url().host_str().unwrap_or_default();
+        if !self.config.allows_host(host) {
+            return Err(HttpError::HostNotAllowed { host: host.into() });
+        }
         let started = Instant::now();
         let mut timings = PhaseTimings::default();
         let origin = request.url().origin();
@@ -294,4 +323,37 @@ fn encode(
     *message.uri_mut() = uri;
     *message.headers_mut() = headers;
     Ok(message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allows_only_this_machine_and_listed_hosts() {
+        let mut config = ClientConfig::default();
+        assert!(config.allows_host("api.test"));
+
+        config.allow_hosts = Some(vec!["Staging.test".into()]);
+        for host in [
+            "staging.test",
+            "localhost",
+            "api.localhost",
+            "127.0.0.1",
+            "127.1.2.3",
+            "0.0.0.0",
+            "[::1]",
+        ] {
+            assert!(config.allows_host(host), "{host}");
+        }
+        for host in [
+            "api.test",
+            "api.staging.test",
+            "localhost.test",
+            "10.0.0.1",
+            "",
+        ] {
+            assert!(!config.allows_host(host), "{host}");
+        }
+    }
 }

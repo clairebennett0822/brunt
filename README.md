@@ -56,6 +56,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
+`scripts/bench.sh` compares the load engine with [oha](https://github.com/hatoo/oha) and [wrk](https://github.com/wg/wrk), if they are installed, against a local server with known latency.
+
 ## License
 
 Dual-licensed under either of:

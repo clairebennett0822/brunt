@@ -9,6 +9,14 @@ repository.workspace = true
 
 [dependencies]
 brunt-collection.workspace = true
+brunt-http.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+wiremock.workspace = true
 
 [lints]
 workspace = true

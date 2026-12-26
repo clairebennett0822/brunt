@@ -1,7 +1,7 @@
 use std::env;
 use std::process::ExitCode;
 
-use brunt_collection::{HttpMethod, RequestSpec};
+use brunt_collection::HttpMethod;
 use brunt_engine::can_start;
 use brunt_http::PhaseTimings;
 use brunt_plan::ExecutionPlan;
@@ -29,12 +29,14 @@ fn main() -> ExitCode {
                     counts: Default::default(),
                 },
             );
-            let dummy = ExecutionPlan::single(RequestSpec::new("", HttpMethod::Get, ""));
+            let dummy = ExecutionPlan::default();
             if let Some(counts) = can_start(&dummy) {
                 eprintln!(
                     "brunt {cmd}: not yet implemented ({})",
                     format_summary(counts)
                 );
+            } else {
+                eprintln!("brunt {cmd}: not yet implemented");
             }
             ExitCode::from(2)
         }

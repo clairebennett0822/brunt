@@ -1,0 +1,661 @@
+//! Integration tests covering pre-flight `brunt check` diagnostics,
+//! variable precedence, three-tier script support, request materialization,
+//! scenario compilation, and end-to-end execution over `brunt-http`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use brunt_collection::{
+    Environment, HttpMethod, KeyValue, MultipartField, MultipartValue, RequestBody, RequestSpec,
+    Variable, load_collection, load_request_file, parse_curl, parse_request_yaml,
+};
+use brunt_http::{Client, ClientConfig, Method, StatusCode, header};
+use brunt_plan::{
+    DiagnosticKind, PlanError, PlanOptions, RequestStatus, check_collection, check_loaded_request,
+    check_request, compile_loaded_request, compile_request, compile_scenario,
+};
+use wiremock::matchers::{body_string, header as header_matcher, method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn ecommerce_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../brunt-collection/tests/fixtures/ecommerce")
+}
+
+#[test]
+fn check_collection_classifies_loadable_vs_unsupported_with_exact_lines() {
+    let collection = load_collection(ecommerce_root()).expect("fixture collection should load");
+    let options = PlanOptions::default()
+        .with_env("staging")
+        .with_var("user", "alice")
+        .with_var("password", "s3cr3t")
+        .with_var("apiKey", "key-123")
+        .with_var("queryKey", "qkey-456");
+
+    let report = check_collection(&collection, &options);
+    assert!(!report.is_ok());
+
+    // Parse warnings from YAML are surfaced as non-fatal global warnings.
+    assert_eq!(
+        report
+            .global_diagnostics
+            .iter()
+            .filter(|d| d.kind == DiagnosticKind::ParseWarning)
+            .count(),
+        2
+    );
+
+    let find = |name: &str| {
+        report
+            .requests
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("missing check entry for `{name}`"))
+    };
+
+    // 1. Login: loadable (declares `set-variable` for `token` with `Staging` env + `--var` creds).
+    assert_eq!(find("Login").status, RequestStatus::Loadable);
+
+    // 2. Health GraphQL: unsupported non-HTTP request with exact line 3.
+    let graphql = find("Health GraphQL");
+    assert_eq!(graphql.status, RequestStatus::Unsupported);
+    assert_eq!(
+        graphql.diagnostics[0].kind,
+        DiagnosticKind::UnsupportedRequestType
+    );
+    assert_eq!(graphql.diagnostics[0].line, Some(3));
+    assert!(graphql.diagnostics[0].file.ends_with("health-graphql.yml"));
+
+    // 3. List Orders: inherits `console.log` from `orders/folder.yml:10` -> fails fast with exact source file & line.
+    let list = find("List Orders");
+    assert_eq!(list.status, RequestStatus::Unsupported);
+    assert!(list.diagnostics.iter().any(|d| {
+        d.kind == DiagnosticKind::UnsupportedScript
+            && d.line == Some(10)
+            && d.file.ends_with("folder.yml")
+    }));
+
+    // 4. Upload Receipt: lowers `bru.setVar("receiptId", res.body.id)` (line 30) while failing on
+    //    `console.log("before")` (line 28) AND `orders/folder.yml:10`.
+    let upload = find("Upload Receipt");
+    assert_eq!(upload.status, RequestStatus::Unsupported);
+    assert_eq!(upload.lowered_scripts, 1);
+    assert!(upload.diagnostics.iter().any(|d| {
+        d.kind == DiagnosticKind::UnsupportedScript
+            && d.line == Some(28)
+            && d.file.ends_with("upload.yml")
+    }));
+
+    // 5. Order Detail: missing `{{orderId}}` reported with exact line 8 in `detail.yml`.
+    let detail = find("Order Detail");
+    assert_eq!(detail.status, RequestStatus::Unsupported);
+    assert!(detail.diagnostics.iter().any(|d| {
+        d.kind == DiagnosticKind::MissingVariable
+            && d.line == Some(8)
+            && d.file.ends_with("detail.yml")
+            && d.message.contains("orderId")
+    }));
+
+    // 6. Audit Log: inherits unsupported `oauth2` from `admin/folder.yml:8`.
+    let audit = find("Audit Log");
+    assert_eq!(audit.status, RequestStatus::Unsupported);
+    assert!(audit.diagnostics.iter().any(|d| {
+        d.kind == DiagnosticKind::UnsupportedAuth
+            && d.line == Some(8)
+            && d.file.ends_with("folder.yml")
+            && d.message.contains("oauth2")
+    }));
+}
+
+#[test]
+fn reports_missing_secret_variables_and_unknown_environments() {
+    // Loading `orders/list.yml` standalone with `Staging` env (where `token` is `secret: true` with no value).
+    let loaded = load_request_file(ecommerce_root().join("orders/list.yml")).unwrap();
+    let report = check_loaded_request(&loaded, &PlanOptions::default().with_env("staging"));
+    assert!(!report.is_ok());
+    assert!(report.errors().iter().any(|d| {
+        d.kind == DiagnosticKind::MissingSecretVariable && d.message.contains("token")
+    }));
+
+    // Unknown environment fails fast with available environments listed.
+    let bad_env = check_loaded_request(&loaded, &PlanOptions::default().with_env("production"));
+    assert!(!bad_env.is_ok());
+    let env_err = bad_env.errors()[0];
+    assert_eq!(env_err.kind, DiagnosticKind::UnknownEnvironment);
+    assert!(env_err.message.contains("Staging"));
+}
+
+#[test]
+fn enforces_variable_precedence_and_process_env_resolution() {
+    let yaml = r#"
+info:
+  name: Precedence
+  type: http
+http:
+  method: GET
+  url: "{{baseUrl}}/items/{{itemId}}"
+  headers:
+    - name: X-Source
+      value: "{{source}}"
+    - name: X-Env-Secret
+      value: "{{process.env.BRUNT_TEST_TOKEN}}"
+    - name: Cache-Control
+      value: no-cache
+    - name: Cache-Control
+      value: no-store
+runtime:
+  variables:
+    - name: source
+      value: from-request
+    - name: itemId
+      value: req-42
+"#;
+    let (mut spec, _) = parse_request_yaml(yaml, Some(Path::new("prec.yml"))).unwrap();
+    spec.inherited_variables = vec![
+        Variable {
+            name: "baseUrl".to_owned(),
+            value: Some("https://collection.example.com".to_owned()),
+            secret: false,
+            disabled: false,
+        },
+        Variable {
+            name: "source".to_owned(),
+            value: Some("from-collection".to_owned()),
+            secret: false,
+            disabled: false,
+        },
+    ];
+    let env = Environment {
+        name: "Staging".to_owned(),
+        path: None,
+        variables: vec![
+            Variable {
+                name: "baseUrl".to_owned(),
+                value: Some("https://env.example.com".to_owned()),
+                secret: false,
+                disabled: false,
+            },
+            Variable {
+                name: "source".to_owned(),
+                value: Some("from-env".to_owned()),
+                secret: false,
+                disabled: false,
+            },
+        ],
+    };
+
+    let options = PlanOptions {
+        env_name: Some("Staging".to_owned()),
+        vars: BTreeMap::from([("itemId".to_owned(), "cli-99".to_owned())]),
+        process_env: BTreeMap::from([("BRUNT_TEST_TOKEN".to_owned(), "proc-secret".to_owned())]),
+        allow_os_env: false,
+    };
+
+    let plan = compile_request(&spec, Some(&env), &options).expect("plan should compile");
+    let vu = plan.new_vu_state();
+    let req = plan.steps[0].render(&vu).expect("request should render");
+
+    // Environment overrides collection (`baseUrl`), request overrides env (`source`), CLI overrides request (`itemId`).
+    assert_eq!(req.url().as_str(), "https://env.example.com/items/cli-99");
+    assert_eq!(req.headers["x-source"], "from-request");
+    assert_eq!(req.headers["x-env-secret"], "proc-secret");
+
+    // Same-scope repeated headers are preserved on `HttpRequest.headers`.
+    let cc: Vec<&str> = req
+        .headers
+        .get_all("cache-control")
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect();
+    assert_eq!(cc, vec!["no-cache", "no-store"]);
+}
+
+#[test]
+fn compiles_login_request_with_basic_auth_settings_and_curl_inputs() {
+    let loaded = load_request_file(ecommerce_root().join("auth/login.yml")).unwrap();
+    let options = PlanOptions::default()
+        .with_env("staging")
+        .with_var("user", "alice")
+        .with_var("password", "s3cr3t");
+
+    let plan = compile_loaded_request(&loaded, &options).expect("login should compile");
+    assert_eq!(plan.allow_hosts, vec!["staging.example.com"]);
+    assert_eq!(plan.target_hosts(), vec!["staging.example.com"]);
+
+    let vu = plan.new_vu_state();
+    let req = plan.steps[0].render(&vu).unwrap();
+    assert_eq!(req.method, Method::POST);
+    assert_eq!(req.url().as_str(), "https://staging.example.com/v2/login");
+    assert_eq!(req.headers[header::AUTHORIZATION], "Basic YWxpY2U6czNjcjN0");
+    assert_eq!(req.headers[header::CONTENT_TYPE], "application/json");
+    assert_eq!(req.headers["x-override-me"], "from-login-request");
+    assert_eq!(req.timeout, None);
+    assert_eq!(req.max_redirects, Some(5));
+    assert_eq!(
+        std::str::from_utf8(&req.body).unwrap(),
+        r#"{"user": "alice", "password": "s3cr3t"}"#
+    );
+
+    // Also verify `parse_curl` -> `compile_request` -> `HttpRequest` encoding for `--data-urlencode`.
+    let curl = parse_curl(
+        r#"curl --data-urlencode "msg=hello world" -d "a=1" -b "s=1" -b "t=2" --max-time 1.5 https://api.example.com/submit"#,
+    )
+    .unwrap();
+    let curl_plan = compile_request(&curl.request, None, &PlanOptions::default()).unwrap();
+    let curl_req = curl_plan.steps[0]
+        .render(&curl_plan.new_vu_state())
+        .unwrap();
+    assert_eq!(
+        curl_req.headers[header::CONTENT_TYPE],
+        "application/x-www-form-urlencoded"
+    );
+    assert_eq!(curl_req.headers[header::COOKIE], "s=1; t=2");
+    assert_eq!(curl_req.timeout, Some(Duration::from_millis(1500)));
+    assert_eq!(
+        std::str::from_utf8(&curl_req.body).unwrap(),
+        "msg=hello+world&a=1"
+    );
+}
+
+#[test]
+fn materializes_multipart_file_upload_and_path_params() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let file_path = std::env::temp_dir().join(format!(
+        "brunt_plan_upload_{}_{}.txt",
+        std::process::id(),
+        unique
+    ));
+    std::fs::write(&file_path, b"receipt-bytes").unwrap();
+
+    let mut spec = RequestSpec::new(
+        "Upload",
+        HttpMethod::Post,
+        "https://api.example.com:8443/tenants/:tenantId/files",
+    );
+    spec.params = vec![
+        brunt_collection::Param {
+            name: "tenantId".to_owned(),
+            value: "acme corp".to_owned(),
+            kind: brunt_collection::ParamKind::Path,
+            disabled: false,
+        },
+        brunt_collection::Param {
+            name: "dryRun".to_owned(),
+            value: "true".to_owned(),
+            kind: brunt_collection::ParamKind::Query,
+            disabled: false,
+        },
+    ];
+    spec.body = RequestBody::MultipartForm(vec![
+        MultipartField {
+            name: "label".to_owned(),
+            value: MultipartValue::Text("{{label}}".to_owned()),
+            disabled: false,
+        },
+        MultipartField {
+            name: "file".to_owned(),
+            value: MultipartValue::Files(vec![file_path.display().to_string()]),
+            disabled: false,
+        },
+    ]);
+    spec.settings.follow_redirects = Some(false);
+
+    let plan = compile_request(
+        &spec,
+        None,
+        &PlanOptions::default().with_var("label", "invoice-1"),
+    )
+    .unwrap();
+    let req = plan.steps[0].render(&plan.new_vu_state()).unwrap();
+    let _ = std::fs::remove_file(&file_path);
+
+    // Port `:8443` untouched, `:tenantId` substituted & encoded, query param appended.
+    assert_eq!(
+        req.url().as_str(),
+        "https://api.example.com:8443/tenants/acme%20corp/files?dryRun=true"
+    );
+    // `followRedirects: false` maps to `max_redirects: Some(0)`.
+    assert_eq!(req.max_redirects, Some(0));
+
+    let ct = req.headers[header::CONTENT_TYPE].to_str().unwrap();
+    assert!(ct.starts_with("multipart/form-data; boundary="), "{ct}");
+    let body_str = std::str::from_utf8(&req.body).unwrap();
+    assert!(body_str.contains("name=\"label\"\r\n\r\ninvoice-1\r\n"));
+    assert!(body_str.contains("receipt-bytes"));
+}
+
+#[tokio::test]
+async fn executes_multistep_scenario_over_brunt_http_with_per_vu_isolation() {
+    let server = MockServer::start().await;
+
+    // Login issues distinct tokens for VU 1 (alice) and VU 2 (bob).
+    Mock::given(method("POST"))
+        .and(path("/v1/login"))
+        .and(body_string(r#"{"user":"alice"}"#))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-session-id", "sess-alice")
+                .set_body_string(r#"{"token":"tok-alice","user":{"id":101}}"#),
+        )
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/v1/login"))
+        .and(body_string(r#"{"user":"bob"}"#))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-session-id", "sess-bob")
+                .set_body_string(r#"{"token":"tok-bob","user":{"id":202}}"#),
+        )
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/v1/users/101/orders"))
+        .and(query_param("limit", "10"))
+        .and(header_matcher("authorization", "Bearer tok-alice"))
+        .and(header_matcher("x-session", "sess-alice"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"orders":[{"id":"ord-a1"}]}"#))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/v1/users/202/orders"))
+        .and(query_param("limit", "10"))
+        .and(header_matcher("authorization", "Bearer tok-bob"))
+        .and(header_matcher("x-session", "sess-bob"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"orders":[{"id":"ord-b1"}]}"#))
+        .mount(&server)
+        .await;
+
+    // Build a temporary OpenCollection directory with `brunt.yml` scenario using BOTH
+    // Tier-1 declarative actions and Tier-2 statically lowered `bru.setVar(...)`!
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("brunt_plan_e2e_{}_{}", std::process::id(), unique));
+    std::fs::create_dir_all(dir.join("environments")).unwrap();
+    std::fs::write(
+        dir.join("opencollection.yml"),
+        r#"
+opencollection: 1.0.0
+info:
+  name: E2E Shop
+request:
+  auth:
+    type: bearer
+    token: "{{token}}"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("environments/Test.yml"),
+        format!(
+            "name: Test\nvariables:\n  - name: baseUrl\n    value: {}\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("brunt.yml"),
+        r#"
+allow_hosts: [127.0.0.1]
+scenarios:
+  shop:
+    env: test
+    setup: [login.yml]
+    steps: [orders.yml]
+    load: { vus: 2, duration: 10s, warmup: 1s }
+    fail_if: ["error_rate > 0%"]
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("login.yml"),
+        r#"
+info:
+  name: Login
+  type: http
+  seq: 1
+http:
+  method: POST
+  url: "{{baseUrl}}/v1/login"
+  auth: none
+  body:
+    type: json
+    data: '{"user":"{{user}}"}'
+runtime:
+  actions:
+    - type: set-variable
+      phase: after-response
+      selector:
+        expression: res.body.token
+        method: jsonq
+      variable:
+        name: token
+  scripts:
+    - type: after-response
+      code: |
+        const body = res.getBody();
+        bru.setVar("userId", body.user.id);
+        bru.setVar("sessionId", res.headers['x-session-id']);
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: 200
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("orders.yml"),
+        r#"
+info:
+  name: List Orders
+  type: http
+  seq: 2
+http:
+  method: GET
+  url: "{{baseUrl}}/v1/users/{{userId}}/orders"
+  auth: inherit
+  headers:
+    - name: X-Session
+      value: "{{sessionId}}"
+  params:
+    - name: limit
+      value: 10
+      type: query
+runtime:
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: 200
+    - expression: res.body.orders.length
+      operator: eq
+      value: 1
+    - expression: res.body.orders[0].id
+      operator: startsWith
+      value: "ord-"
+"#,
+    )
+    .unwrap();
+
+    let collection = load_collection(&dir).expect("temp collection should load");
+    let plan = compile_scenario(
+        &collection,
+        "shop",
+        &PlanOptions::default().with_var("user", "alice"),
+    )
+    .expect("scenario should compile with token/userId/sessionId satisfied by login.yml");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(plan.setup.len(), 1);
+    assert_eq!(plan.steps.len(), 1);
+    assert_eq!(plan.setup[0].lowered_scripts, 2);
+    assert_eq!(plan.allow_hosts, vec!["127.0.0.1"]);
+
+    // Run two isolated VUs over `brunt-http`!
+    let client = Client::new(ClientConfig::default()).unwrap();
+    let mut vu1 = plan.new_vu_state();
+    let mut vu2 = plan.new_vu_state();
+    vu2.set("user", "bob");
+
+    let mut s1 = client.session();
+    let mut s2 = client.session();
+
+    // Setup step for VU 1 (alice) and VU 2 (bob).
+    let (login_req_1, _) = plan.setup[0].prepare(&mut vu1).unwrap();
+    let login_resp_1 = s1.send(login_req_1).await.unwrap();
+    let login_out_1 = plan.setup[0].apply_response(&login_resp_1, &mut vu1);
+    assert!(login_out_1.all_assertions_passed());
+
+    let (login_req_2, _) = plan.setup[0].prepare(&mut vu2).unwrap();
+    let login_resp_2 = s2.send(login_req_2).await.unwrap();
+    let login_out_2 = plan.setup[0].apply_response(&login_resp_2, &mut vu2);
+    assert!(login_out_2.all_assertions_passed());
+
+    // Confirm VU isolation: VU 1 has alice's vars, VU 2 has bob's vars.
+    assert_eq!(vu1.get("token").as_deref(), Some("tok-alice"));
+    assert_eq!(vu1.get("userId").as_deref(), Some("101"));
+    assert_eq!(vu2.get("token").as_deref(), Some("tok-bob"));
+    assert_eq!(vu2.get("userId").as_deref(), Some("202"));
+
+    // Measured step for both VUs.
+    let (orders_req_1, _) = plan.steps[0].prepare(&mut vu1).unwrap();
+    let orders_resp_1 = s1.send(orders_req_1).await.unwrap();
+    assert_eq!(orders_resp_1.status, StatusCode::OK);
+    let orders_out_1 = plan.steps[0].apply_response(&orders_resp_1, &mut vu1);
+    assert!(orders_out_1.all_assertions_passed(), "{orders_out_1:?}");
+
+    let (orders_req_2, _) = plan.steps[0].prepare(&mut vu2).unwrap();
+    let orders_resp_2 = s2.send(orders_req_2).await.unwrap();
+    assert_eq!(orders_resp_2.status, StatusCode::OK);
+    let orders_out_2 = plan.steps[0].apply_response(&orders_resp_2, &mut vu2);
+    assert!(orders_out_2.all_assertions_passed(), "{orders_out_2:?}");
+}
+
+#[test]
+fn fails_fast_on_cyclic_variables_unsupported_actions_and_bad_scripts() {
+    let mut spec = RequestSpec::new("Cyclic", HttpMethod::Get, "{{a}}/ping");
+    spec.headers = vec![KeyValue::new("X-Test", "{{a}}")];
+    spec.runtime.variables = vec![
+        Variable {
+            name: "a".to_owned(),
+            value: Some("{{b}}".to_owned()),
+            secret: false,
+            disabled: false,
+        },
+        Variable {
+            name: "b".to_owned(),
+            value: Some("{{a}}".to_owned()),
+            secret: false,
+            disabled: false,
+        },
+    ];
+    let err = compile_request(&spec, None, &PlanOptions::default()).unwrap_err();
+    assert!(matches!(err, PlanError::PreFlightFailed(_)));
+    assert!(
+        err.diagnostics()
+            .iter()
+            .any(|d| d.kind == DiagnosticKind::VariableCycle)
+    );
+
+    // Unsupported script statement in `tests` phase suggests declarative assertions.
+    let bad_test_yaml = r#"
+info:
+  name: JS Test
+  type: http
+http:
+  method: GET
+  url: https://api.example.com/health
+runtime:
+  scripts:
+    - type: tests
+      code: |
+        test("status is 200", function() {
+          expect(res.getStatus()).to.equal(200);
+        });
+"#;
+    let (bad_spec, _) = parse_request_yaml(bad_test_yaml, Some(Path::new("health.yml"))).unwrap();
+    let check = check_request(&bad_spec, None, &PlanOptions::default());
+    assert_eq!(check.status, RequestStatus::Unsupported);
+    assert_eq!(check.diagnostics[0].kind, DiagnosticKind::UnsupportedScript);
+    assert_eq!(check.diagnostics[0].file, "health.yml");
+    assert!(check.diagnostics[0].line.is_some());
+    assert!(check.diagnostics[0].message.contains("runtime.assertions"));
+
+    // Before-request `set-variable` action populates a variable used in the same request.
+    let before_yaml = r#"
+info:
+  name: Before Action
+  type: http
+http:
+  method: GET
+  url: "https://api.example.com/v1/{{region}}/status"
+runtime:
+  actions:
+    - type: set-variable
+      phase: before-request
+      variable: region
+      value: us-west
+"#;
+    let (before_spec, _) = parse_request_yaml(before_yaml, None).unwrap();
+    let plan = compile_request(&before_spec, None, &PlanOptions::default())
+        .expect("before-request action should satisfy template var");
+    let mut vu = plan.new_vu_state();
+    let (req, outcomes) = plan.steps[0].prepare(&mut vu).unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].value.as_deref(), Some("us-west"));
+    assert_eq!(
+        req.url().as_str(),
+        "https://api.example.com/v1/us-west/status"
+    );
+
+    // Unsupported body type and unsupported action type fail fast with exact lines.
+    let bad_body_and_action = r#"
+info:
+  name: Bad Body Action
+  type: http
+http:
+  method: POST
+  url: https://api.example.com/raw
+  body:
+    type: file
+    data: /tmp/bin
+runtime:
+  actions:
+    - type: run-shell
+      phase: after-response
+"#;
+    let (bad_ba, _) = parse_request_yaml(bad_body_and_action, Some(Path::new("bad.yml"))).unwrap();
+    let ba_check = check_request(&bad_ba, None, &PlanOptions::default());
+    assert_eq!(ba_check.status, RequestStatus::Unsupported);
+    assert!(
+        ba_check
+            .diagnostics
+            .iter()
+            .any(|d| { d.kind == DiagnosticKind::UnsupportedBody && d.line == Some(9) })
+    );
+    assert!(
+        ba_check
+            .diagnostics
+            .iter()
+            .any(|d| { d.kind == DiagnosticKind::UnsupportedAction && d.line == Some(13) })
+    );
+
+    // Missing scenario in `brunt.yml` fails fast.
+    let ecommerce = load_collection(ecommerce_root()).unwrap();
+    let missing_scen =
+        compile_scenario(&ecommerce, "does-not-exist", &PlanOptions::default()).unwrap_err();
+    assert!(
+        missing_scen
+            .diagnostics()
+            .iter()
+            .any(|d| d.kind == DiagnosticKind::MissingScenario)
+    );
+}

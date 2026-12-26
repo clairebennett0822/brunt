@@ -49,14 +49,17 @@ fn percentile(sorted: &[Duration], percent: f64) -> Duration {
     sorted[rank - 1]
 }
 
+fn tolerance(expected: Duration) -> Duration {
+    Duration::from_millis(15) + expected / 10
+}
+
 /// `expected` follows from what the server did, so late timers of the server do
 /// not matter. The rest of the way takes a little time, but never less than none.
 #[track_caller]
 fn assert_latency(actual: Option<Duration>, expected: Duration) {
     let actual = actual.unwrap();
-    let tolerance = Duration::from_millis(15) + expected / 10;
     assert!(
-        actual + Duration::from_millis(1) >= expected && actual <= expected + tolerance,
+        actual + Duration::from_millis(1) >= expected && actual <= expected + tolerance(expected),
         "{actual:?} instead of {expected:?}"
     );
 }
@@ -162,6 +165,7 @@ async fn fixed_concurrency_sends_back_to_back() {
     let share = busy.as_secs_f64() / ((end - start) * VUS).as_secs_f64();
     assert!((0.8..=1.0).contains(&share), "{share}");
 
+    let slowest = percentile(&service_times(&served), 100.0);
     // A request of each user can be on either side of the start and the end.
     let stats = result.summary();
     let measured: Vec<_> = served
@@ -174,5 +178,11 @@ async fn fixed_concurrency_sends_back_to_back() {
         "{sent} instead of {}",
         measured.len()
     );
-    assert_latency(stats.max(), STALL);
+    // The slowest request of all can be one that was not measured.
+    let max = stats.max().unwrap();
+    assert!(max + Duration::from_millis(1) >= STALL, "{max:?}");
+    assert!(
+        max <= slowest + tolerance(slowest),
+        "{max:?} instead of {slowest:?}"
+    );
 }

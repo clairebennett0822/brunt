@@ -387,6 +387,15 @@ pub struct UnsupportedRequest {
     pub line: Option<usize>,
 }
 
+/// Per-file parse failure recorded by [`crate::load_collection`] without aborting
+/// loading of the remaining valid files in the collection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidFile {
+    pub path: PathBuf,
+    pub line: Option<usize>,
+    pub message: String,
+}
+
 /// Entry inside a collection or folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CollectionItem {
@@ -426,6 +435,8 @@ pub struct Collection {
     pub items: Vec<CollectionItem>,
     pub brunt_config: Option<BruntConfig>,
     pub warnings: Vec<ParseWarning>,
+    /// Files inside the collection that failed to parse as valid OpenCollection YAML.
+    pub invalid_files: Vec<InvalidFile>,
 }
 
 impl Collection {
@@ -464,6 +475,22 @@ impl Collection {
             source == target
                 || source == joined
                 || source.strip_prefix(&self.root).ok() == Some(target)
+        })
+    }
+
+    /// Returns all per-file parse errors encountered while loading this collection.
+    pub fn invalid_files(&self) -> &[InvalidFile] {
+        &self.invalid_files
+    }
+
+    /// Finds a recorded parse error by path relative to the collection root (or exact full path).
+    pub fn find_invalid_file(&self, target: impl AsRef<Path>) -> Option<&InvalidFile> {
+        let target = target.as_ref();
+        let joined = self.root.join(target);
+        self.invalid_files.iter().find(|inv| {
+            inv.path == target
+                || inv.path == joined
+                || inv.path.strip_prefix(&self.root).ok() == Some(target)
         })
     }
 }

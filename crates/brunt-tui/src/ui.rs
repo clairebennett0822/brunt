@@ -24,7 +24,8 @@ use crate::text::{axis_latency, axis_number, latency, one_line, shorten, wrap};
 const OK: Color = Color::Green;
 const FAILED: Color = Color::Red;
 const P50: Color = Color::Cyan;
-const P99: Color = Color::Magenta;
+// Normal magenta is too dark in the default colors of Windows and Ubuntu.
+const P99: Color = Color::LightMagenta;
 const BUSY: Color = Color::Yellow;
 const FAINT: Style = Style::new().add_modifier(Modifier::DIM);
 
@@ -330,20 +331,8 @@ fn draw_throughput(frame: &mut Frame, area: Rect, history: &History) {
 
 fn draw_latencies(frame: &mut Frame, area: Rect, history: &History) {
     let [start, end] = history.window();
-    let series = |value: fn(&Point) -> Option<Duration>| -> Vec<(f64, f64)> {
-        let millis = |point| value(point).map(|value| value.as_secs_f64() * 1000.0);
-        let mut points: Vec<_> = history
-            .points()
-            .iter()
-            .filter_map(|point| Some((point.at.as_secs_f64(), millis(point)?)))
-            .collect();
-        // The first point is also about the time before it.
-        if let Some(&(_, first)) = points.first() {
-            points.insert(0, (start, first));
-        }
-        points
-    };
-    let (p50, p99) = (series(|point| point.p50), series(|point| point.p99));
+    let p50 = history.latencies(|point| point.p50);
+    let p99 = history.latencies(|point| point.p99);
     let highest = axis_end(p99.iter().map(|(_, millis)| *millis).fold(0.0, f64::max));
 
     let line = |color: Color, data| {

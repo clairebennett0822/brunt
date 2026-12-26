@@ -25,7 +25,11 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - if: matrix.os == 'ubuntu-latest'
-        run: cargo run --locked -p brunt -- check examples/shop --scenario checkout
+        run: |
+          cargo run --locked -p brunt -- check examples/shop --scenario checkout
+          node examples/shop/server.mjs &
+          curl --silent --retry 10 --retry-connrefused --retry-delay 1 --output /dev/null http://127.0.0.1:8080/
+          cargo run --locked -p brunt -- load examples/shop --scenario checkout --duration 3s
 
   msrv:
     runs-on: ubuntu-latest

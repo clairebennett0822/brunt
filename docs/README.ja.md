@@ -34,7 +34,13 @@ Linux（`x86_64`）、macOS（`aarch64` / `x86_64`）、Windows（`x86_64`）向
 
 ## クイックスタート
 
-リポジトリ同梱のサンプルコレクション [`examples/shop/`](../examples/shop/) で試せます：
+リポジトリ同梱のサンプルコレクション [`examples/shop/`](../examples/shop/) で試せます。まずデモサーバーを起動します（必要なのは Node.js だけです）：
+
+```bash
+node examples/shop/server.mjs
+```
+
+次に、別のターミナルで実行します：
 
 ```bash
 # コレクションやシナリオの事前チェック（非対応スクリプトを黙ってスキップせず行番号付きで報告）
@@ -43,9 +49,12 @@ brunt check examples/shop --scenario checkout
 # 単発リクエストを送信し、リクエスト/レスポンス詳細とフェーズ別タイミングを表示
 brunt send examples/shop/auth/login.yml --env local
 
+# サンプルのマルチステップシナリオを負荷テスト
+brunt load examples/shop --scenario checkout
+
 # URL または curl コマンドから直接送信・負荷テスト
 brunt send https://httpbin.org/get
-brunt load 'curl -H "Accept: application/json" http://127.0.0.1:8080/orders' -c 20 -d 15s
+brunt load 'curl -H "Authorization: Bearer demo-token" http://127.0.0.1:8080/orders' -c 20 -d 15s
 
 # 単一の OpenCollection YAML またはディレクトリを負荷テスト
 brunt load users/list.yml -c 50 -d 30s

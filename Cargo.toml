@@ -37,6 +37,9 @@ http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "http2"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+insta = "1"
+# 0.30 needs Rust 1.86.
+ratatui = "0.29"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 rustls-native-certs = "0.8"
 saphyr-parser = "0.0.6"

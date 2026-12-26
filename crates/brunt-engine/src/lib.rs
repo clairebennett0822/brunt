@@ -32,12 +32,15 @@
 //! would delay its own load and look faster than its users experience it.
 
 mod config;
+mod crew;
 mod error;
 mod health;
+mod load_test;
 mod run;
 mod schedule;
 mod user;
 
 pub use config::{LoadConfig, LoadModel};
 pub use error::EngineError;
-pub use run::{LoadHandle, LoadResult, LoadTest, StepResult};
+pub use load_test::{LoadTest, Replay};
+pub use run::{LoadHandle, LoadResult, Phase, StepResult};

@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use brunt_http::HttpError;
 
 /// Reason a load test could not start or had to be aborted.
@@ -17,6 +19,8 @@ pub enum EngineError {
     /// No step of the plan can be sent, so there is nothing to measure.
     #[error("could not send step `{step}`: {message}")]
     NothingToSend { step: String, message: String },
+    #[error("no step of the test is defined in {}", .0.display())]
+    UnknownStep(PathBuf),
     #[error(transparent)]
     Client(HttpError),
 }

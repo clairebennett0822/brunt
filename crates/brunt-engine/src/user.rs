@@ -1,8 +1,8 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use brunt_http::{HeaderMap, HttpError, HttpRequest, HttpResponse, Session};
 use brunt_plan::{CompiledStep, PlanError, StepOutcome, VarStore};
-use brunt_stats::{BodySample, ErrorKind, FailureSample, RequestSample, ResponseSample};
+use brunt_stats::{BodySample, ErrorKind, RequestSample, ResponseSample};
 
 use crate::EngineError;
 
@@ -14,20 +14,17 @@ pub(crate) struct VirtualUser {
 
 /// What became of one step.
 pub(crate) enum Outcome {
-    Sent {
-        sent: Instant,
-        /// When the whole response had arrived or the request had failed.
-        finished: Instant,
-        failure: Option<Box<Failure>>,
-    },
+    Sent(Box<Exchange>),
     /// The request could not be built, for example because an earlier step
     /// failed and did not set a variable this one needs.
     NotSent(PlanError),
 }
 
-pub(crate) struct Failure {
-    kind: ErrorKind,
-    message: String,
+pub(crate) struct Exchange {
+    pub sent: Instant,
+    /// When the whole response had arrived or the request had failed.
+    pub finished: Instant,
+    pub failure: Option<(ErrorKind, String)>,
     request: HttpRequest,
     response: Option<HttpResponse>,
 }
@@ -41,33 +38,24 @@ impl VirtualUser {
         let sent = Instant::now();
         let result = self.session.send(request.clone()).await;
         let finished = Instant::now();
-        let failure = match result {
+        let (response, failure) = match result {
             Ok(response) => {
                 let outcome = step.apply_response(&response, &mut self.vars);
-                check(&response, &outcome).map(|(kind, message)| {
-                    Box::new(Failure {
-                        kind,
-                        message,
-                        request,
-                        response: Some(response),
-                    })
-                })
+                let failure = check(&response, &outcome);
+                (Some(response), failure)
             }
             Err(HttpError::HostNotAllowed { host }) => {
                 return Err(EngineError::HostNotAllowed { host });
             }
-            Err(err) => Some(Box::new(Failure {
-                kind: error_kind(&err),
-                message: err.to_string(),
-                request,
-                response: None,
-            })),
+            Err(err) => (None, Some((error_kind(&err), err.to_string()))),
         };
-        Ok(Outcome::Sent {
+        Ok(Outcome::Sent(Box::new(Exchange {
             sent,
             finished,
             failure,
-        })
+            request,
+            response,
+        })))
     }
 }
 
@@ -104,44 +92,30 @@ fn error_kind(err: &HttpError) -> ErrorKind {
     }
 }
 
-impl Failure {
-    pub fn kind(&self) -> ErrorKind {
-        self.kind
-    }
-
-    pub fn into_sample(self, at: Duration) -> FailureSample {
-        FailureSample {
-            at,
-            kind: self.kind,
-            message: self.message,
-            request: RequestSample {
-                method: self.request.method.to_string(),
-                url: self.request.url().to_string(),
-                headers: header_pairs(&self.request.headers),
-                body: BodySample::new(&self.request.body),
-            },
-            response: self.response.map(|response| ResponseSample {
-                status: response.status.as_u16(),
-                headers: header_pairs(&response.headers),
-                body: BodySample::new(&response.body),
-            }),
-        }
+impl Exchange {
+    pub fn samples(&self) -> (RequestSample, Option<ResponseSample>) {
+        let request = RequestSample {
+            method: self.request.method.to_string(),
+            url: self.request.url().to_string(),
+            headers: header_pairs(&self.request.headers),
+            body: BodySample::new(&self.request.body),
+        };
+        let response = self.response.as_ref().map(|response| ResponseSample {
+            status: response.status.as_u16(),
+            headers: header_pairs(&response.headers),
+            body: BodySample::new(&response.body),
+        });
+        (request, response)
     }
 }
 
 /// Sample of a step whose request could not be built.
-pub(crate) fn unsent_sample(step: &CompiledStep, err: &PlanError, at: Duration) -> FailureSample {
-    FailureSample {
-        at,
-        kind: ErrorKind::Assertion,
-        message: format!("request not sent: {err}"),
-        request: RequestSample {
-            method: step.spec.method.to_string(),
-            url: step.spec.url.clone(),
-            headers: Vec::new(),
-            body: BodySample::default(),
-        },
-        response: None,
+pub(crate) fn unsent_request(step: &CompiledStep) -> RequestSample {
+    RequestSample {
+        method: step.spec.method.to_string(),
+        url: step.spec.url.clone(),
+        headers: Vec::new(),
+        body: BodySample::default(),
     }
 }
 

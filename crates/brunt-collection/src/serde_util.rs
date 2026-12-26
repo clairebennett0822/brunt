@@ -3,8 +3,8 @@ use std::fmt;
 use std::path::Path;
 
 use saphyr_parser::Parser;
-use serde::Deserializer;
 use serde::de::{self, DeserializeOwned, IgnoredAny, Visitor};
+use serde::{Deserialize, Deserializer};
 
 use crate::yaml_lines::YamlLineIndex;
 use crate::{CollectionError, ParseWarning};
@@ -129,4 +129,14 @@ where
     }
 
     deserializer.deserialize_option(ScalarStringVisitor)
+}
+
+/// Deserializes a value using `T::default()` when YAML contains an explicit `null`
+/// or empty value (e.g. `headers:` or `variables: null`).
+pub(crate) fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }

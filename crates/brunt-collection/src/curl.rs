@@ -5,6 +5,15 @@ use crate::{
     ParamKind, ParseWarning, ParsedCurl, RequestBody, RequestSettings, RequestSpec, ResolvedAuth,
 };
 
+enum RawDataEntry {
+    /// From `-d`, `--data`, `--data-raw`, `--data-binary`, `--data-ascii`, or a file-backed `@file`.
+    Raw { value: String, file_backed: bool },
+    /// From `--data-urlencode name=content`.
+    UrlEncodePair { name: String, value: String },
+    /// From `--data-urlencode content` or `--data-urlencode =content` (no field name).
+    UrlEncodeValue(String),
+}
+
 /// Parses a `curl` command string into a canonical [`RequestSpec`] and any non-fatal warnings.
 ///
 /// Supports multi-line `\` continuations, single/double/ANSI-C (`$'...'`) quoting,
@@ -26,12 +35,13 @@ pub fn parse_curl(input: &str) -> Result<ParsedCurl, CollectionError> {
     let mut force_get = false;
     let mut url: Option<String> = None;
     let mut headers: Vec<KeyValue> = Vec::new();
+    let mut cookies: Vec<String> = Vec::new();
     let mut params: Vec<Param> = Vec::new();
     let mut auth = AuthConfig::None;
     let mut settings = RequestSettings::default();
     let mut warnings: Vec<ParseWarning> = Vec::new();
 
-    let mut raw_data: Vec<String> = Vec::new();
+    let mut raw_data: Vec<RawDataEntry> = Vec::new();
     let mut json_data: Option<String> = None;
     let mut form_fields: Vec<MultipartField> = Vec::new();
     let mut end_of_options = false;
@@ -95,7 +105,8 @@ pub fn parse_curl(input: &str) -> Result<ParsedCurl, CollectionError> {
                 }
                 "--data" | "--data-raw" | "--data-binary" | "--data-ascii" => {
                     let value = take_value(&mut idx, inline_value, flag)?;
-                    if flag != "--data-raw" && value.starts_with('@') {
+                    let file_backed = flag != "--data-raw" && value.starts_with('@');
+                    if file_backed {
                         warnings.push(ParseWarning::general(
                             None,
                             None,
@@ -104,11 +115,11 @@ pub fn parse_curl(input: &str) -> Result<ParsedCurl, CollectionError> {
                             ),
                         ));
                     }
-                    raw_data.push(value);
+                    raw_data.push(RawDataEntry::Raw { value, file_backed });
                 }
                 "--data-urlencode" => {
                     let value = take_value(&mut idx, inline_value, flag)?;
-                    raw_data.push(value);
+                    raw_data.push(parse_urlencode_arg(&value, &mut warnings));
                 }
                 "--json" => {
                     let value = take_value(&mut idx, inline_value, flag)?;
@@ -138,7 +149,7 @@ pub fn parse_curl(input: &str) -> Result<ParsedCurl, CollectionError> {
                 }
                 "--cookie" => {
                     let value = take_value(&mut idx, inline_value, flag)?;
-                    headers.push(KeyValue::new("Cookie", value));
+                    push_cookie(&value, &mut cookies);
                 }
                 "--location" => {
                     settings.follow_redirects = Some(true);
@@ -227,7 +238,8 @@ pub fn parse_curl(input: &str) -> Result<ParsedCurl, CollectionError> {
                 }
                 'd' => {
                     let value = take_short_value(&mut ci, &mut idx, ch)?;
-                    if value.starts_with('@') {
+                    let file_backed = value.starts_with('@');
+                    if file_backed {
                         warnings.push(ParseWarning::general(
                             None,
                             None,
@@ -236,7 +248,7 @@ pub fn parse_curl(input: &str) -> Result<ParsedCurl, CollectionError> {
                             ),
                         ));
                     }
-                    raw_data.push(value);
+                    raw_data.push(RawDataEntry::Raw { value, file_backed });
                 }
                 'F' => {
                     let value = take_short_value(&mut ci, &mut idx, ch)?;
@@ -262,7 +274,7 @@ pub fn parse_curl(input: &str) -> Result<ParsedCurl, CollectionError> {
                 }
                 'b' => {
                     let value = take_short_value(&mut ci, &mut idx, ch)?;
-                    headers.push(KeyValue::new("Cookie", value));
+                    push_cookie(&value, &mut cookies);
                 }
                 'L' => {
                     settings.follow_redirects = Some(true);
@@ -307,17 +319,43 @@ pub fn parse_curl(input: &str) -> Result<ParsedCurl, CollectionError> {
 
     let url = url.ok_or_else(|| CollectionError::InvalidCurl("missing URL".to_owned()))?;
 
+    if !cookies.is_empty() {
+        headers.push(KeyValue::new("Cookie", cookies.join("; ")));
+    }
+
     let has_body_input = json_data.is_some() || !raw_data.is_empty() || !form_fields.is_empty();
     let body = if force_get {
         for entry in &raw_data {
-            for part in entry.split('&').filter(|p| !p.is_empty()) {
-                let (name, value) = part.split_once('=').unwrap_or((part, ""));
-                params.push(Param {
-                    name: name.to_owned(),
-                    value: value.to_owned(),
-                    kind: ParamKind::Query,
-                    disabled: false,
-                });
+            match entry {
+                RawDataEntry::UrlEncodePair { name, value } => {
+                    params.push(Param {
+                        name: name.clone(),
+                        value: value.clone(),
+                        kind: ParamKind::Query,
+                        disabled: false,
+                    });
+                }
+                RawDataEntry::UrlEncodeValue(value) => {
+                    params.push(Param {
+                        name: value.clone(),
+                        value: String::new(),
+                        kind: ParamKind::Query,
+                        disabled: false,
+                    });
+                }
+                RawDataEntry::Raw { value, .. } => {
+                    for part in value.split('&').filter(|p| !p.is_empty()) {
+                        let (raw_k, raw_v) = part.split_once('=').unwrap_or((part, ""));
+                        let name = percent_decode_form(raw_k).unwrap_or_else(|_| raw_k.to_owned());
+                        let value = percent_decode_form(raw_v).unwrap_or_else(|_| raw_v.to_owned());
+                        params.push(Param {
+                            name,
+                            value,
+                            kind: ParamKind::Query,
+                            disabled: false,
+                        });
+                    }
+                }
             }
         }
         RequestBody::None
@@ -328,8 +366,7 @@ pub fn parse_curl(input: &str) -> Result<ParsedCurl, CollectionError> {
     } else if !form_fields.is_empty() {
         RequestBody::MultipartForm(form_fields)
     } else if !raw_data.is_empty() {
-        let joined = raw_data.join("&");
-        classify_raw_body(joined, &headers)
+        classify_raw_body(&raw_data, &mut headers)
     } else {
         RequestBody::None
     };
@@ -422,6 +459,149 @@ fn ensure_header(headers: &mut Vec<KeyValue>, name: &str, value: &str) {
     }
 }
 
+fn push_cookie(raw: &str, cookies: &mut Vec<String>) {
+    let trimmed = raw.trim().trim_end_matches(';').trim();
+    if !trimmed.is_empty() {
+        cookies.push(trimmed.to_owned());
+    }
+}
+
+fn parse_urlencode_arg(raw: &str, warnings: &mut Vec<ParseWarning>) -> RawDataEntry {
+    let eq_pos = raw.find('=');
+    let at_pos = raw.find('@');
+
+    // curl treats `=` before `@` (e.g. `email=a@b.com`) as `name=content`, not a file reference.
+    if let Some(eq) = eq_pos {
+        if at_pos.is_none_or(|at| eq < at) {
+            let (name, rest) = raw.split_at(eq);
+            let value = &rest[1..];
+            if name.is_empty() {
+                return RawDataEntry::UrlEncodeValue(value.to_owned());
+            }
+            return RawDataEntry::UrlEncodePair {
+                name: name.to_owned(),
+                value: value.to_owned(),
+            };
+        }
+    }
+
+    if at_pos.is_some() {
+        warnings.push(ParseWarning::general(
+            None,
+            None,
+            format!(
+                "file-backed curl payload `{raw}` is stored literally; file loading is not performed during curl parsing"
+            ),
+        ));
+        return RawDataEntry::Raw {
+            value: raw.to_owned(),
+            file_backed: true,
+        };
+    }
+
+    RawDataEntry::UrlEncodeValue(raw.to_owned())
+}
+
+fn percent_encode(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+fn percent_decode_form(input: &str) -> Result<String, ()> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' => {
+                if i + 2 >= bytes.len() {
+                    return Err(());
+                }
+                let hi = hex_val(bytes[i + 1]).ok_or(())?;
+                let lo = hex_val(bytes[i + 2]).ok_or(())?;
+                out.push((hi << 4) | lo);
+                i += 3;
+            }
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).map_err(|_| ())
+}
+
+fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn join_encoded_entries(entries: &[RawDataEntry]) -> String {
+    entries
+        .iter()
+        .map(|entry| match entry {
+            RawDataEntry::Raw { value, .. } => value.clone(),
+            RawDataEntry::UrlEncodePair { name, value } => {
+                format!("{name}={}", percent_encode(value))
+            }
+            RawDataEntry::UrlEncodeValue(value) => percent_encode(value),
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn try_entries_to_form_fields(entries: &[RawDataEntry]) -> Option<Vec<KeyValue>> {
+    let mut fields = Vec::new();
+    for entry in entries {
+        match entry {
+            RawDataEntry::Raw {
+                file_backed: true, ..
+            }
+            | RawDataEntry::UrlEncodeValue(_) => return None,
+            RawDataEntry::UrlEncodePair { name, value } => {
+                fields.push(KeyValue::new(name.clone(), value.clone()));
+            }
+            RawDataEntry::Raw {
+                value,
+                file_backed: false,
+            } => {
+                if value.is_empty() {
+                    return None;
+                }
+                for part in value.split('&').filter(|p| !p.is_empty()) {
+                    let (raw_k, raw_v) = part.split_once('=')?;
+                    let k = percent_decode_form(raw_k).ok()?;
+                    let v = percent_decode_form(raw_v).ok()?;
+                    fields.push(KeyValue::new(k, v));
+                }
+            }
+        }
+    }
+    if fields.is_empty() {
+        None
+    } else {
+        Some(fields)
+    }
+}
+
 fn parse_basic_auth(raw: &str) -> AuthConfig {
     let (username, password) = raw.split_once(':').unwrap_or((raw, ""));
     AuthConfig::Basic {
@@ -464,7 +644,7 @@ fn parse_seconds_to_ms(raw: &str, flag: &str) -> Result<u64, CollectionError> {
     Ok((secs * 1000.0).round() as u64)
 }
 
-fn classify_raw_body(body: String, headers: &[KeyValue]) -> RequestBody {
+fn classify_raw_body(entries: &[RawDataEntry], headers: &mut Vec<KeyValue>) -> RequestBody {
     let content_type = headers
         .iter()
         .rev()
@@ -472,29 +652,37 @@ fn classify_raw_body(body: String, headers: &[KeyValue]) -> RequestBody {
         .map(|h| h.value.to_ascii_lowercase());
 
     match content_type.as_deref() {
-        Some(ct) if ct.contains("json") => RequestBody::Json(body),
-        Some(ct) if ct.contains("xml") => RequestBody::Xml(body),
+        Some(ct) if ct.contains("json") => RequestBody::Json(join_encoded_entries(entries)),
+        Some(ct) if ct.contains("xml") => RequestBody::Xml(join_encoded_entries(entries)),
         Some(ct) if ct.contains("x-www-form-urlencoded") => {
-            let fields = body
-                .split('&')
-                .filter(|pair| !pair.is_empty())
-                .map(|pair| {
-                    let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-                    KeyValue::new(k, v)
-                })
-                .collect();
-            RequestBody::FormUrlEncoded(fields)
-        }
-        Some(ct) if ct.contains("text/") => RequestBody::Text(body),
-        None => {
-            let trimmed = body.trim_start();
-            if trimmed.starts_with('{') || trimmed.starts_with('[') {
-                RequestBody::Json(body)
+            if let Some(fields) = try_entries_to_form_fields(entries) {
+                RequestBody::FormUrlEncoded(fields)
             } else {
-                RequestBody::Text(body)
+                RequestBody::Text(join_encoded_entries(entries))
             }
         }
-        Some(_) => RequestBody::Text(body),
+        Some(_) => RequestBody::Text(join_encoded_entries(entries)),
+        None => {
+            let has_urlencode = entries.iter().any(|e| {
+                matches!(
+                    e,
+                    RawDataEntry::UrlEncodePair { .. } | RawDataEntry::UrlEncodeValue(_)
+                )
+            });
+            if !has_urlencode {
+                let joined = join_encoded_entries(entries);
+                let trimmed = joined.trim_start();
+                if trimmed.starts_with('{') || trimmed.starts_with('[') {
+                    return RequestBody::Json(joined);
+                }
+            }
+            ensure_header(headers, "Content-Type", "application/x-www-form-urlencoded");
+            if let Some(fields) = try_entries_to_form_fields(entries) {
+                RequestBody::FormUrlEncoded(fields)
+            } else {
+                RequestBody::Text(join_encoded_entries(entries))
+            }
+        }
     }
 }
 
@@ -743,5 +931,149 @@ curl -sSL -X POST 'https://api.example.com/v1/orders' \
     fn rejects_unterminated_quotes_and_missing_url() {
         assert!(parse_curl("curl 'https://example.com").is_err());
         assert!(parse_curl("curl -H 'Accept: */*'").is_err());
+    }
+
+    #[test]
+    fn joins_multiple_cookie_flags_with_semicolon_space() {
+        let parsed = parse_curl(
+            "curl -b 'session=abc' --cookie 'theme=dark;' -b 'lang=en' https://api.example.com/me",
+        )
+        .unwrap();
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        let cookies: Vec<KeyValue> = parsed
+            .request
+            .effective_headers()
+            .into_iter()
+            .filter(|h| h.name.eq_ignore_ascii_case("cookie"))
+            .collect();
+        assert_eq!(cookies.len(), 1);
+        assert_eq!(cookies[0].value, "session=abc; theme=dark; lang=en");
+    }
+
+    #[test]
+    fn defaults_data_flags_to_form_urlencoded_unless_sniffed_as_json() {
+        let form = parse_curl("curl -d a=1 -d b=2 https://api.example.com/form").unwrap();
+        assert!(form.warnings.is_empty(), "{:?}", form.warnings);
+        assert_eq!(form.request.method, HttpMethod::Post);
+        assert!(
+            form.request
+                .headers
+                .iter()
+                .any(|h| h.name.eq_ignore_ascii_case("content-type")
+                    && h.value == "application/x-www-form-urlencoded")
+        );
+        assert_eq!(
+            form.request.body,
+            RequestBody::FormUrlEncoded(vec![KeyValue::new("a", "1"), KeyValue::new("b", "2")])
+        );
+
+        let json = parse_curl(r#"curl -d '{"ok":true}' https://api.example.com/ping"#).unwrap();
+        assert_eq!(
+            json.request.body,
+            RequestBody::Json(r#"{"ok":true}"#.to_owned())
+        );
+        assert!(
+            !json
+                .request
+                .headers
+                .iter()
+                .any(|h| h.name.eq_ignore_ascii_case("content-type"))
+        );
+
+        let raw = parse_curl("curl -d 'plain payload' https://api.example.com/echo").unwrap();
+        assert!(
+            raw.request
+                .headers
+                .iter()
+                .any(|h| h.name.eq_ignore_ascii_case("content-type")
+                    && h.value == "application/x-www-form-urlencoded")
+        );
+        assert_eq!(
+            raw.request.body,
+            RequestBody::Text("plain payload".to_owned())
+        );
+    }
+
+    #[test]
+    fn handles_data_urlencode_variants_and_file_warnings() {
+        // Logical name=value pairs (with spaces, &, =, and @ after =) stay consistent with FormUrlEncoded.
+        let form = parse_curl(
+            r#"curl --data-urlencode "msg=hello world" --data-urlencode "q=a&b=c" --data-urlencode "email=alice@example.com" -d "extra=one%20two" https://api.example.com/form"#,
+        )
+        .unwrap();
+        assert!(form.warnings.is_empty(), "{:?}", form.warnings);
+        assert!(
+            form.request
+                .headers
+                .iter()
+                .any(|h| h.name.eq_ignore_ascii_case("content-type")
+                    && h.value == "application/x-www-form-urlencoded")
+        );
+        assert_eq!(
+            form.request.body,
+            RequestBody::FormUrlEncoded(vec![
+                KeyValue::new("msg", "hello world"),
+                KeyValue::new("q", "a&b=c"),
+                KeyValue::new("email", "alice@example.com"),
+                KeyValue::new("extra", "one two"),
+            ])
+        );
+
+        // Bare value (`content` or `=content`) and non-form Content-Type percent-encode directly.
+        let bare = parse_curl(r#"curl --data-urlencode "hello world" https://api.example.com/raw"#)
+            .unwrap();
+        assert_eq!(
+            bare.request.body,
+            RequestBody::Text("hello%20world".to_owned())
+        );
+        assert!(
+            bare.request
+                .headers
+                .iter()
+                .any(|h| h.name.eq_ignore_ascii_case("content-type")
+                    && h.value == "application/x-www-form-urlencoded")
+        );
+
+        let leading_eq =
+            parse_curl(r#"curl --data-urlencode "=a=b&c" https://api.example.com/raw"#).unwrap();
+        assert_eq!(
+            leading_eq.request.body,
+            RequestBody::Text("a%3Db%26c".to_owned())
+        );
+
+        let explicit_text = parse_curl(
+            r#"curl -H 'Content-Type: text/plain' --data-urlencode "msg=hello world" https://api.example.com/raw"#,
+        )
+        .unwrap();
+        assert_eq!(
+            explicit_text.request.body,
+            RequestBody::Text("msg=hello%20world".to_owned())
+        );
+
+        // `-G` with `--data-urlencode` preserves `&` inside query param values.
+        let get = parse_curl(
+            r#"curl -G --data-urlencode "q=hello world&more" https://api.example.com/search"#,
+        )
+        .unwrap();
+        assert_eq!(get.request.method, HttpMethod::Get);
+        assert_eq!(get.request.params.len(), 1);
+        assert_eq!(get.request.params[0].name, "q");
+        assert_eq!(get.request.params[0].value, "hello world&more");
+
+        // File-backed `name@file` and `@file` emit warnings just like `-d @file`.
+        let file_named =
+            parse_curl("curl --data-urlencode notes@body.txt https://api.example.com/form")
+                .unwrap();
+        assert_eq!(file_named.warnings.len(), 1);
+        assert!(file_named.warnings[0].message.contains("notes@body.txt"));
+        assert_eq!(
+            file_named.request.body,
+            RequestBody::Text("notes@body.txt".to_owned())
+        );
+
+        let file_bare =
+            parse_curl("curl --data-urlencode @body.txt https://api.example.com/form").unwrap();
+        assert_eq!(file_bare.warnings.len(), 1);
+        assert!(file_bare.warnings[0].message.contains("@body.txt"));
     }
 }

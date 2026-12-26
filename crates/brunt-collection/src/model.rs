@@ -180,6 +180,8 @@ pub enum RequestBody {
     Text(String),
     Xml(String),
     Sparql(String),
+    /// Logical (unencoded) `application/x-www-form-urlencoded` fields;
+    /// downstream plan compilation encodes names and values on the wire.
     FormUrlEncoded(Vec<KeyValue>),
     MultipartForm(Vec<MultipartField>),
     Unsupported {
@@ -306,7 +308,8 @@ pub struct RequestSpec {
     pub tags: Vec<String>,
     pub seq: Option<u64>,
     pub source_path: Option<PathBuf>,
-    /// Headers inherited from the collection root and ancestor folders (outermost first).
+    /// Headers inherited from the collection root and ancestor folders
+    /// (merged outermost to innermost).
     pub inherited_headers: Vec<KeyValue>,
     /// Variables inherited from the collection root and ancestor folders (outermost first).
     pub inherited_variables: Vec<Variable>,
@@ -340,27 +343,38 @@ impl RequestSpec {
         }
     }
 
-    /// Returns active (non-disabled) headers in inheritance order, with more specific
-    /// headers overriding earlier ones (case-insensitive by header name).
+    /// Returns active (non-disabled) headers after merging request headers over
+    /// inherited collection/folder headers.
+    ///
+    /// Headers declared on a more specific scope override inherited headers with
+    /// the same case-insensitive name, while repeated headers declared within the
+    /// same scope are preserved in declaration order.
     pub fn effective_headers(&self) -> Vec<KeyValue> {
-        let mut merged: Vec<KeyValue> = Vec::new();
-        for header in self
+        let mut merged: Vec<KeyValue> = self
             .inherited_headers
             .iter()
-            .chain(self.headers.iter())
             .filter(|h| !h.disabled)
-        {
-            if let Some(existing) = merged
-                .iter_mut()
-                .find(|h| h.name.eq_ignore_ascii_case(&header.name))
-            {
-                existing.value = header.value.clone();
-            } else {
-                merged.push(header.clone());
-            }
-        }
+            .cloned()
+            .collect();
+        merge_header_scope(&mut merged, &self.headers);
         merged
     }
+}
+
+/// Applies one scope's active headers on top of `base`: any header name declared
+/// in `scope` replaces matching case-insensitive entries from outer scopes, while
+/// repeated headers within `scope` are all kept in order.
+pub(crate) fn merge_header_scope(base: &mut Vec<KeyValue>, scope: &[KeyValue]) {
+    let active: Vec<&KeyValue> = scope.iter().filter(|h| !h.disabled).collect();
+    if active.is_empty() {
+        return;
+    }
+    base.retain(|existing| {
+        !active
+            .iter()
+            .any(|incoming| existing.name.eq_ignore_ascii_case(&incoming.name))
+    });
+    base.extend(active.into_iter().cloned());
 }
 
 /// Non-HTTP request item encountered in an OpenCollection directory (e.g. `graphql`, `grpc`).

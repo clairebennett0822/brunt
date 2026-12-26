@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use brunt_collection::{
-    ActionPhase, ApiKeyPlacement, AuthConfig, CollectionError, HttpMethod, MultipartValue,
-    ParamKind, RequestBody, ResolvedAuth, ScriptPhase, load_collection, load_request_file,
-    parse_brunt_config_yaml, parse_curl, parse_environment_yaml, parse_request_yaml,
+    ActionPhase, ApiKeyPlacement, AuthConfig, CollectionError, HttpMethod, KeyValue,
+    MultipartValue, ParamKind, RequestBody, RequestSpec, ResolvedAuth, ScriptPhase,
+    load_collection, load_request_file, parse_brunt_config_yaml, parse_curl,
+    parse_environment_yaml, parse_request_yaml,
 };
 
 fn ecommerce_root() -> PathBuf {
@@ -129,9 +130,10 @@ fn resolves_multilevel_auth_headers_variables_and_scripts() {
     assert_eq!(effective_headers.len(), 3);
     assert_eq!(effective_headers[0].name, "X-Client");
     assert_eq!(effective_headers[0].value, "brunt-suite");
-    assert_eq!(effective_headers[1].name, "X-Override-Me");
-    assert_eq!(effective_headers[1].value, "from-login-request");
-    assert_eq!(effective_headers[2].name, "Content-Type");
+    assert_eq!(effective_headers[1].name, "Content-Type");
+    assert_eq!(effective_headers[1].value, "application/json");
+    assert_eq!(effective_headers[2].name, "X-Override-Me");
+    assert_eq!(effective_headers[2].value, "from-login-request");
     // Inherited variables include collection + auth folder.
     let var_names: Vec<&str> = login
         .inherited_variables
@@ -502,4 +504,228 @@ curl 'https://api.example.com/v2/items?sort=asc' \
     assert_eq!(parsed.request.settings.follow_redirects, Some(true));
     assert_eq!(parsed.request.settings.max_redirects, Some(3));
     assert_eq!(parsed.warnings.len(), 1);
+}
+
+#[test]
+fn preserves_same_scope_repeated_headers_while_overriding_across_scopes() {
+    let mut req = RequestSpec::new("Repeated", HttpMethod::Get, "https://api.example.com/items");
+    req.inherited_headers = vec![
+        KeyValue::new("X-Inherited-Multi", "a"),
+        KeyValue::new("X-Inherited-Multi", "b"),
+        KeyValue::new("Cache-Control", "max-age=60"),
+        KeyValue::new("X-Keep", "parent"),
+    ];
+    req.headers = vec![
+        KeyValue::new("cache-control", "no-cache"),
+        KeyValue::new("Cache-Control", "no-store"),
+        KeyValue {
+            name: "X-Keep".to_owned(),
+            value: "disabled-override".to_owned(),
+            disabled: true,
+        },
+        KeyValue::new("X-Custom", "one"),
+        KeyValue::new("X-Custom", "two"),
+    ];
+
+    let effective = req.effective_headers();
+    let pairs: Vec<(&str, &str)> = effective
+        .iter()
+        .map(|h| (h.name.as_str(), h.value.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ("X-Inherited-Multi", "a"),
+            ("X-Inherited-Multi", "b"),
+            ("X-Keep", "parent"),
+            ("cache-control", "no-cache"),
+            ("Cache-Control", "no-store"),
+            ("X-Custom", "one"),
+            ("X-Custom", "two"),
+        ]
+    );
+}
+
+#[test]
+fn handles_structured_docs_and_explicit_null_yaml_lists() {
+    // Request with explicit null/empty list keys parses cleanly without failing.
+    let request_yaml = r#"
+info:
+  name: Null Lists
+  type: http
+  tags:
+http:
+  method: GET
+  url: https://api.example.com/nulls
+  headers:
+  params: null
+runtime:
+  variables: null
+  actions:
+  assertions: ~
+  scripts:
+"#;
+    let (req, warnings) = parse_request_yaml(request_yaml, Some(Path::new("nulls.yml"))).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(req.tags.is_empty());
+    assert!(req.headers.is_empty());
+    assert!(req.params.is_empty());
+    assert!(req.runtime.variables.is_empty());
+    assert!(req.runtime.actions.is_empty());
+    assert!(req.runtime.assertions.is_empty());
+    assert!(req.runtime.scripts.is_empty());
+
+    // Environment with `variables: null` parses cleanly.
+    let (env, env_warnings) =
+        parse_environment_yaml("name: Empty\nvariables: null\n", None).unwrap();
+    assert!(env_warnings.is_empty(), "{env_warnings:?}");
+    assert_eq!(env.name, "Empty");
+    assert!(env.variables.is_empty());
+
+    // brunt.yml with explicit null list/map keys parses cleanly.
+    let (cfg, cfg_warnings) = parse_brunt_config_yaml(
+        "allow_hosts:\nscenarios:\n  smoke:\n    setup:\n    steps: null\n    fail_if: ~\n",
+        None,
+    )
+    .unwrap();
+    assert!(cfg_warnings.is_empty(), "{cfg_warnings:?}");
+    assert!(cfg.allow_hosts.is_empty());
+    assert!(cfg.scenarios["smoke"].setup.is_empty());
+    assert!(cfg.scenarios["smoke"].steps.is_empty());
+    assert!(cfg.scenarios["smoke"].fail_if.is_empty());
+
+    // Collection root with structured `docs:` mapping and null lists loads cleanly.
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "brunt_collection_null_docs_{}_{}",
+        std::process::id(),
+        unique
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("opencollection.yml"),
+        r#"
+opencollection: 1.0.0
+info:
+  name: Structured Docs Collection
+docs:
+  content: |
+    # Overview
+    Structured documentation block.
+  type: text/markdown
+request:
+  headers:
+  variables: null
+  scripts:
+  actions: null
+runtime:
+  variables:
+  scripts: null
+  actions:
+extensions:
+  bruno:
+    ignore: null
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("ping.yml"),
+        "info:\n  name: Ping\n  type: http\nhttp:\n  method: GET\n  url: https://api.example.com/ping\n",
+    )
+    .unwrap();
+
+    let result = load_collection(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    let collection = result.expect("collection with structured docs and null lists should load");
+    assert_eq!(collection.name, "Structured Docs Collection");
+    assert!(collection.warnings.is_empty(), "{:?}", collection.warnings);
+    assert_eq!(collection.requests().len(), 1);
+}
+
+#[test]
+fn merges_repeated_headers_across_collection_and_folder_scopes() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "brunt_collection_repeated_headers_{}_{}",
+        std::process::id(),
+        unique
+    ));
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(
+        dir.join("opencollection.yml"),
+        r#"
+opencollection: 1.0.0
+info:
+  name: Repeated Headers
+request:
+  headers:
+    - name: X-Keep-Multi
+      value: col-1
+    - name: X-Keep-Multi
+      value: col-2
+    - name: X-Overridden
+      value: from-col
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        sub.join("folder.yml"),
+        r#"
+info:
+  name: Sub
+  type: folder
+request:
+  headers:
+    - name: X-Overridden
+      value: from-folder-1
+    - name: X-Overridden
+      value: from-folder-2
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        sub.join("req.yml"),
+        r#"
+info:
+  name: Req
+  type: http
+http:
+  method: GET
+  url: https://api.example.com/req
+  headers:
+    - name: Cache-Control
+      value: no-cache
+    - name: Cache-Control
+      value: no-store
+"#,
+    )
+    .unwrap();
+
+    let result = load_collection(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    let collection = result.expect("collection should load");
+    let req = collection.find_request("sub/req.yml").expect("req");
+    let effective = req.effective_headers();
+    let pairs: Vec<(&str, &str)> = effective
+        .iter()
+        .map(|h| (h.name.as_str(), h.value.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ("X-Keep-Multi", "col-1"),
+            ("X-Keep-Multi", "col-2"),
+            ("X-Overridden", "from-folder-1"),
+            ("X-Overridden", "from-folder-2"),
+            ("Cache-Control", "no-cache"),
+            ("Cache-Control", "no-store"),
+        ]
+    );
 }

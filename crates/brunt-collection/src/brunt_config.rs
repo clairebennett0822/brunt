@@ -7,15 +7,16 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 
 use crate::serde_util::{
-    collect_unknown_fields, deserialize_opt_scalar_string, parse_yaml_with_lines,
+    collect_unknown_fields, deserialize_null_default, deserialize_opt_scalar_string,
+    parse_yaml_with_lines,
 };
 use crate::{BruntConfig, CollectionError, LoadProfile, ParseWarning, ScenarioConfig};
 
 #[derive(Debug, Default, Deserialize)]
 struct RawBruntConfig {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     allow_hosts: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     scenarios: BTreeMap<String, RawScenarioConfig>,
     #[serde(flatten)]
     extra: BTreeMap<String, IgnoredAny>,
@@ -25,13 +26,13 @@ struct RawBruntConfig {
 struct RawScenarioConfig {
     #[serde(default, deserialize_with = "deserialize_opt_scalar_string")]
     env: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     setup: Vec<PathBuf>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     steps: Vec<PathBuf>,
     #[serde(default)]
     load: Option<RawLoadProfile>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     fail_if: Vec<String>,
     #[serde(flatten)]
     extra: BTreeMap<String, IgnoredAny>,

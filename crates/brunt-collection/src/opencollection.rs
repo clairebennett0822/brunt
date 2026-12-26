@@ -1,16 +1,18 @@
 use std::collections::{BTreeMap, HashSet};
+use std::env;
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use crate::brunt_config::load_brunt_config;
+use crate::model::merge_header_scope;
 use crate::serde_util::{
-    collect_unknown_fields, deserialize_opt_scalar_string, deserialize_scalar_string,
-    parse_yaml_with_lines,
+    collect_unknown_fields, deserialize_null_default, deserialize_opt_scalar_string,
+    deserialize_scalar_string, parse_yaml_with_lines,
 };
 use crate::yaml_lines::YamlLineIndex;
 use crate::{
@@ -48,11 +50,11 @@ struct RawOpenCollection {
     #[serde(default)]
     auth: Option<RawAuth>,
     #[serde(default, rename = "bundled")]
-    _bundled: Option<bool>,
+    _bundled: Option<IgnoredAny>,
     #[serde(default)]
     extensions: Option<RawExtensions>,
     #[serde(default, rename = "docs")]
-    _docs: Option<String>,
+    _docs: Option<IgnoredAny>,
     #[serde(flatten)]
     extra: BTreeMap<String, IgnoredAny>,
 }
@@ -93,7 +95,7 @@ struct RawExtensions {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawBrunoExtension {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     ignore: Vec<String>,
     #[serde(flatten)]
     extra: BTreeMap<String, IgnoredAny>,
@@ -135,13 +137,13 @@ struct RawFolderInfo {
 struct RawScopeRequest {
     #[serde(default)]
     auth: Option<RawAuth>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     headers: Vec<RawKeyValue>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     variables: Vec<RawVariable>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     scripts: Vec<RawScript>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     actions: Vec<RawAction>,
     #[serde(flatten)]
     extra: BTreeMap<String, IgnoredAny>,
@@ -149,11 +151,11 @@ struct RawScopeRequest {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawScopeRuntime {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     variables: Vec<RawVariable>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     scripts: Vec<RawScript>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     actions: Vec<RawAction>,
     #[serde(flatten)]
     extra: BTreeMap<String, IgnoredAny>,
@@ -187,7 +189,7 @@ struct RawRequestInfo {
     kind: Option<String>,
     #[serde(default)]
     seq: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     tags: Vec<String>,
     #[serde(default, rename = "description")]
     _description: Option<IgnoredAny>,
@@ -203,9 +205,9 @@ struct RawHttpBlock {
     method: Option<String>,
     #[serde(default, deserialize_with = "deserialize_opt_scalar_string")]
     url: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     headers: Vec<RawKeyValue>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     params: Vec<RawParam>,
     #[serde(default)]
     auth: Option<RawAuth>,
@@ -265,7 +267,7 @@ struct RawVariable {
 struct RawEnvironment {
     #[serde(default, deserialize_with = "deserialize_opt_scalar_string")]
     name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     variables: Vec<RawVariable>,
     #[serde(flatten)]
     extra: BTreeMap<String, IgnoredAny>,
@@ -273,13 +275,13 @@ struct RawEnvironment {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawRuntime {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     variables: Vec<RawVariable>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     actions: Vec<RawAction>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     assertions: Vec<RawAssertion>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     scripts: Vec<RawScript>,
     #[serde(flatten)]
     extra: BTreeMap<String, IgnoredAny>,
@@ -924,7 +926,8 @@ pub fn load_collection(root: impl AsRef<Path>) -> Result<Collection, CollectionE
 
     let items = load_directory_items(root, &ignore_names, &ancestors, &mut warnings)?;
 
-    let default_name = root
+    let resolved_root = absolutize_and_normalize(root);
+    let default_name = resolved_root
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("collection")
@@ -951,13 +954,19 @@ pub fn load_collection(root: impl AsRef<Path>) -> Result<Collection, CollectionE
 /// from any enclosing `folder.yml` files and `opencollection.yml` root.
 pub fn load_request_file(path: impl AsRef<Path>) -> Result<LoadedRequest, CollectionError> {
     let path = path.as_ref();
+    let content = fs::read_to_string(path).map_err(|source| CollectionError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+
     let mut warnings = Vec::new();
     let mut ancestors = Vec::new();
     let mut collection_root = None;
     let mut environments = BTreeMap::new();
     let mut brunt_config = None;
 
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+    let resolved_path = absolutize_and_normalize(path);
+    if let Some(parent) = resolved_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         if let Some((root_dir, root_file, folder_dirs)) = find_enclosing_collection(parent) {
             let parsed_root = load_root_manifest(&root_file, &mut warnings)?;
             ancestors.push(ScopeLayer {
@@ -997,10 +1006,6 @@ pub fn load_request_file(path: impl AsRef<Path>) -> Result<LoadedRequest, Collec
         }
     }
 
-    let content = fs::read_to_string(path).map_err(|source| CollectionError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
     let parsed = parse_request_file_yaml(&content, Some(path), &ancestors, &mut warnings)?;
     let request = match parsed {
         ParsedRequestFile::Http(req) => *req,
@@ -1673,7 +1678,7 @@ fn parse_request_file_yaml(
     let mut inherited_scripts = Vec::new();
     let mut inherited_actions = Vec::new();
     for layer in ancestors {
-        inherited_headers.extend(layer.headers.iter().cloned());
+        merge_header_scope(&mut inherited_headers, &layer.headers);
         inherited_variables.extend(layer.variables.iter().cloned());
         inherited_scripts.extend(layer.scripts.iter().cloned());
         inherited_actions.extend(layer.actions.iter().cloned());
@@ -2054,6 +2059,37 @@ fn convert_scripts(
 // Filesystem helpers
 // ---------------------------------------------------------------------------
 
+fn absolutize_and_normalize(path: &Path) -> PathBuf {
+    let combined = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    };
+    normalize_lexical(&combined)
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(component.as_os_str()),
+            },
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                out.push(component.as_os_str());
+            }
+        }
+    }
+    out
+}
+
 fn find_first_existing(dir: &Path, names: &[&str]) -> Option<PathBuf> {
     names
         .iter()
@@ -2062,8 +2098,9 @@ fn find_first_existing(dir: &Path, names: &[&str]) -> Option<PathBuf> {
 }
 
 fn find_enclosing_collection(start_dir: &Path) -> Option<(PathBuf, PathBuf, Vec<PathBuf>)> {
+    let start_dir = absolutize_and_normalize(start_dir);
     let mut visited = Vec::new();
-    let mut cursor = Some(start_dir);
+    let mut cursor = Some(start_dir.as_path());
     while let Some(dir) = cursor {
         if let Some(root_file) = find_first_existing(dir, &ROOT_FILENAMES) {
             visited.reverse();

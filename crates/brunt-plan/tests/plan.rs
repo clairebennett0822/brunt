@@ -3,8 +3,10 @@
 //! scenario compilation, and end-to-end execution over `brunt-http`.
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use brunt_collection::{
     Environment, HttpMethod, KeyValue, MultipartField, MultipartValue, RequestBody, RequestSpec,
@@ -18,13 +20,302 @@ use brunt_plan::{
 use wiremock::matchers::{body_string, header as header_matcher, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-fn ecommerce_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../brunt-collection/tests/fixtures/ecommerce")
+static NEXT_FIXTURE_ID: AtomicU64 = AtomicU64::new(0);
+
+struct FixtureDir(PathBuf);
+
+impl FixtureDir {
+    fn new(prefix: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let seq = NEXT_FIXTURE_ID.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "brunt-plan-test-{prefix}-{}-{nanos}-{seq}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn write(&self, rel: &str, content: &str) {
+        let full = self.0.join(rel);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(full, content).unwrap();
+    }
+}
+
+impl Drop for FixtureDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn create_ecommerce_fixture(prefix: &str) -> FixtureDir {
+    let dir = FixtureDir::new(prefix);
+    dir.write(
+        "opencollection.yml",
+        r#"opencollection: 1.0.0
+
+info:
+  name: E-Commerce API
+  version: "1.2.0"
+
+request:
+  auth:
+    type: bearer
+    token: "{{token}}"
+  headers:
+    - name: X-Client
+      value: brunt-suite
+    - name: X-Override-Me
+      value: from-collection
+  variables:
+    - name: baseUrl
+      value: https://api.example.com
+    - name: apiVersion
+      value: 2
+
+bundled: false
+"#,
+    );
+    dir.write(
+        "brunt.yml",
+        r#"allow_hosts:
+  - staging.example.com
+
+scenarios:
+  checkout:
+    env: staging
+    setup:
+      - auth/login.yml
+    steps:
+      - orders/list.yml
+"#,
+    );
+    dir.write(
+        "environments/Staging.yml",
+        r#"name: Staging
+customEnvMeta: keep-warning
+variables:
+  - name: baseUrl
+    value: https://staging.example.com
+  - name: port
+    value: 8443
+  - name: token
+    secret: true
+"#,
+    );
+    dir.write(
+        "health-graphql.yml",
+        r#"info:
+  name: Health GraphQL
+  type: graphql
+  seq: 99
+
+graphql:
+  method: POST
+  url: "{{baseUrl}}/graphql"
+"#,
+    );
+    dir.write(
+        "auth/folder.yml",
+        r#"info:
+  name: Auth
+  type: folder
+  seq: 1
+
+request:
+  auth:
+    type: basic
+    username: "{{user}}"
+    password: "{{password}}"
+  headers:
+    - name: X-Override-Me
+      value: from-auth-folder
+"#,
+    );
+    dir.write(
+        "auth/login.yml",
+        r#"info:
+  name: Login
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{baseUrl}}/v{{apiVersion}}/login"
+  headers:
+    - name: Content-Type
+      value: application/json
+    - name: X-Override-Me
+      value: from-login-request
+    - name: X-Disabled
+      value: skipped
+      disabled: true
+  body:
+    type: json
+    data: '{"user": "{{user}}", "password": "{{password}}"}'
+  auth: inherit
+  experimentalFlag: true
+
+runtime:
+  actions:
+    - type: set-variable
+      phase: after-response
+      selector:
+        expression: res.body.token
+        method: jsonq
+      variable:
+        name: token
+        scope: runtime
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: 200
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+"#,
+    );
+    dir.write(
+        "orders/folder.yml",
+        r#"info:
+  name: Orders
+  type: folder
+  seq: 2
+
+request:
+  auth: inherit
+  scripts:
+    - type: before-request
+      code: console.log("orders folder hook");
+"#,
+    );
+    dir.write(
+        "orders/list.yml",
+        r#"info:
+  name: List Orders
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{baseUrl}}/v{{apiVersion}}/tenants/:tenantId/orders"
+  params:
+    - name: limit
+      value: 25
+      type: query
+    - name: tenantId
+      value: acme
+      type: path
+  auth: inherit
+
+settings:
+  timeout: 3000
+"#,
+    );
+    dir.write(
+        "orders/upload.yml",
+        r#"info:
+  name: Upload Receipt
+  type: http
+  seq: 3
+
+http:
+  method: POST
+  url: "{{baseUrl}}/orders/receipt"
+  auth:
+    type: apikey
+    key: api_key
+    value: "{{queryKey}}"
+    placement: query
+  body:
+    type: multipart-form
+    data:
+      - name: note
+        type: text
+        value: invoice
+      - name: receipt
+        type: file
+        value:
+          - /tmp/receipt.pdf
+
+runtime:
+  scripts:
+    - type: before-request
+      code: console.log("before");
+    - type: after-response
+      code: bru.setVar("receiptId", res.body.id);
+"#,
+    );
+    dir.write(
+        "orders/nested/folder.yml",
+        r#"info:
+  name: Nested
+  type: folder
+  seq: 5
+"#,
+    );
+    dir.write(
+        "orders/nested/detail.yml",
+        r#"info:
+  name: Order Detail
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{baseUrl}}/orders/{{orderId}}"
+  auth: inherit
+"#,
+    );
+    dir.write(
+        "admin/folder.yml",
+        r#"info:
+  name: Admin
+  type: folder
+  seq: 3
+
+request:
+  auth:
+    type: oauth2
+    flow: client_credentials
+    credentials:
+      placement: basic_auth_header
+"#,
+    );
+    dir.write(
+        "admin/audit.yml",
+        r#"info:
+  name: Audit Log
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{baseUrl}}/admin/audit"
+  auth: inherit
+"#,
+    );
+    dir
 }
 
 #[test]
 fn check_collection_classifies_loadable_vs_unsupported_with_exact_lines() {
-    let collection = load_collection(ecommerce_root()).expect("fixture collection should load");
+    let fixture = create_ecommerce_fixture("check-collection");
+    let collection = load_collection(fixture.path()).expect("fixture collection should load");
     let options = PlanOptions::default()
         .with_env("staging")
         .with_var("user", "alice")
@@ -109,8 +400,9 @@ fn check_collection_classifies_loadable_vs_unsupported_with_exact_lines() {
 
 #[test]
 fn reports_missing_secret_variables_and_unknown_environments() {
+    let fixture = create_ecommerce_fixture("missing-secret");
     // Loading `orders/list.yml` standalone with `Staging` env (where `token` is `secret: true` with no value).
-    let loaded = load_request_file(ecommerce_root().join("orders/list.yml")).unwrap();
+    let loaded = load_request_file(fixture.path().join("orders/list.yml")).unwrap();
     let report = check_loaded_request(&loaded, &PlanOptions::default().with_env("staging"));
     assert!(!report.is_ok());
     assert!(report.errors().iter().any(|d| {
@@ -212,7 +504,8 @@ runtime:
 
 #[test]
 fn compiles_login_request_with_basic_auth_settings_and_curl_inputs() {
-    let loaded = load_request_file(ecommerce_root().join("auth/login.yml")).unwrap();
+    let fixture = create_ecommerce_fixture("compile-login");
+    let loaded = load_request_file(fixture.path().join("auth/login.yml")).unwrap();
     let options = PlanOptions::default()
         .with_env("staging")
         .with_var("user", "alice")
@@ -655,7 +948,8 @@ runtime:
     );
 
     // Missing scenario in `brunt.yml` fails fast.
-    let ecommerce = load_collection(ecommerce_root()).unwrap();
+    let fixture = create_ecommerce_fixture("missing-scenario");
+    let ecommerce = load_collection(fixture.path()).unwrap();
     let missing_scen =
         compile_scenario(&ecommerce, "does-not-exist", &PlanOptions::default()).unwrap_err();
     assert!(

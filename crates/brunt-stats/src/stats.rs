@@ -71,16 +71,21 @@ impl Stats {
     }
 
     /// Returns what was recorded since `earlier`, a previous copy of this.
+    ///
+    /// # Panics
+    ///
+    /// If `earlier` contains anything that this does not.
     pub fn since(&self, earlier: &Self) -> Self {
         let mut latency = self.latency.clone();
         latency
             .subtract(&earlier.latency)
-            .expect("counts never decrease");
+            .expect("`earlier` must be a previous copy");
         let mut errors = self.errors.clone();
         for (kind, count) in &earlier.errors {
-            if let Some(total) = errors.get_mut(kind) {
-                *total -= count;
-            }
+            let total = errors.entry(*kind).or_default();
+            *total = total
+                .checked_sub(*count)
+                .expect("`earlier` must be a previous copy");
         }
         errors.retain(|_, count| *count > 0);
         Self { latency, errors }
@@ -209,6 +214,22 @@ mod tests {
         assert_close(added.max(), Duration::from_millis(5));
         assert_eq!(added.counts(), SummaryCounts { ok: 1, failed: 1 });
         assert_eq!(added.errors().collect::<Vec<_>>(), [(ErrorKind::Tls, 1)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "`earlier` must be a previous copy")]
+    fn since_rejects_errors_that_are_not_a_previous_copy() {
+        let mut later = Stats::default();
+        later.record_failure(ErrorKind::Tls);
+        Stats::default().since(&later);
+    }
+
+    #[test]
+    #[should_panic(expected = "`earlier` must be a previous copy")]
+    fn since_rejects_latencies_that_are_not_a_previous_copy() {
+        let mut later = Stats::default();
+        later.record_success(Duration::from_millis(5));
+        Stats::default().since(&later);
     }
 
     #[test]

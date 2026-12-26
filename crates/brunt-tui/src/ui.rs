@@ -322,8 +322,10 @@ fn draw_throughput(frame: &mut Frame, area: Rect, history: &History) {
     let columns = (0..bars.width).map(|column| {
         let time = start + (f64::from(column) + 0.5) * step;
         let [ok, failed] = history.rates_at(time).unwrap_or_default();
+        // Failures are at the bottom, because the two colors of a cell show the
+        // border between the parts, but not at the uneven top of the bar.
         Bar {
-            parts: [(ok / highest, OK.into()), (failed / highest, FAILED.into())],
+            parts: [(failed / highest, FAILED.into()), (ok / highest, OK.into())],
         }
     });
     draw_bars(frame.buffer_mut(), bars, columns);

@@ -43,9 +43,11 @@ pub(crate) fn draw_bars(buf: &mut Buffer, area: Rect, bars: impl Iterator<Item =
                     ..lower_style
                 };
                 (lower, style)
+            } else if lower * 2 >= all {
+                // A cell has only two colors, and one is for the empty rest. So
+                // only the larger part is visible if both parts end in this cell.
+                (all, lower_style)
             } else {
-                // Hides the end of the lower part in this cell if there is one,
-                // because a cell has only two colors.
                 (all, upper_style)
             };
             if level > 0 {
@@ -116,11 +118,12 @@ mod tests {
 
     use super::*;
 
+    /// Draws bars with shares of failed and successful requests.
     fn draw(height: u16, bars: &[(f64, f64)]) -> Buffer {
         let area = Rect::new(0, 0, bars.len() as u16, height);
         let mut buf = Buffer::empty(area);
-        let bars = bars.iter().map(|&(ok, failed)| Bar {
-            parts: [(ok, Color::Green.into()), (failed, Color::Red.into())],
+        let bars = bars.iter().map(|&(failed, ok)| Bar {
+            parts: [(failed, Color::Red.into()), (ok, Color::Green.into())],
         });
         draw_bars(&mut buf, area, bars);
         buf
@@ -135,21 +138,30 @@ mod tests {
     #[test]
     fn bars_have_a_resolution_of_an_eighth_of_a_row() {
         let shares = [0.0, 0.0001, 0.25, 0.5, 0.75, 1.0, 9.0];
-        let buf = draw(2, &shares.map(|share| (share, 0.0)));
+        let buf = draw(2, &shares.map(|share| (0.0, share)));
         assert_eq!(text(&buf), ["    ▄██", " ▁▄████"]);
     }
 
     #[test]
     fn parts_of_a_bar_are_stacked() {
-        let buf = draw(2, &[(0.25, 0.75), (0.5, 0.25), (0.25, 0.0001)]);
-        assert_eq!(text(&buf), ["█▄ ", "▄█▅"]);
+        let buf = draw(2, &[(0.25, 0.75), (0.5, 0.25), (0.0001, 0.75)]);
+        assert_eq!(text(&buf), ["█▄▅", "▄█▁"]);
         let colors = |x, y| (buf[(x, y)].fg, buf[(x, y)].bg);
-        assert_eq!(colors(0, 0), (Color::Red, Color::Reset));
-        assert_eq!(colors(0, 1), (Color::Green, Color::Red));
-        assert_eq!(colors(1, 0), (Color::Red, Color::Reset));
-        assert_eq!(colors(1, 1), (Color::Green, Color::Reset));
-        // Failures stay visible, no matter how few there are.
-        assert_eq!(colors(2, 1), (Color::Red, Color::Reset));
+        assert_eq!(colors(0, 0), (Color::Green, Color::Reset));
+        assert_eq!(colors(0, 1), (Color::Red, Color::Green));
+        assert_eq!(colors(1, 0), (Color::Green, Color::Reset));
+        assert_eq!(colors(1, 1), (Color::Red, Color::Reset));
+        // A few failures are visible, but do not look like many.
+        assert_eq!(colors(2, 0), (Color::Green, Color::Reset));
+        assert_eq!(colors(2, 1), (Color::Red, Color::Green));
+    }
+
+    #[test]
+    fn a_bar_below_one_row_shows_its_larger_part() {
+        let buf = draw(1, &[(0.125, 0.5), (0.5, 0.125)]);
+        assert_eq!(text(&buf), ["▅▅"]);
+        assert_eq!(buf[(0, 0)].fg, Color::Green);
+        assert_eq!(buf[(1, 0)].fg, Color::Red);
     }
 
     #[test]

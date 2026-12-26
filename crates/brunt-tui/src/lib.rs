@@ -14,7 +14,7 @@ mod text;
 mod ui;
 
 use std::io::{self, IsTerminal};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use brunt_engine::{LoadHandle, LoadTest, Phase, Replay};
@@ -22,7 +22,7 @@ use brunt_stats::SummaryCounts;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use tokio::runtime::Handle;
-use tokio::task::JoinHandle;
+use tokio::task::JoinSet;
 
 use app::{Action, App};
 
@@ -63,15 +63,15 @@ fn show(
     options: Options,
 ) -> io::Result<()> {
     let mut app = App::new(options.title, load.config(), options.reload.is_some());
-    let mut sending: Option<JoinHandle<Result<Replay, String>>> = None;
+    // Holds at most one request. Dropping the set cancels it.
+    let mut sending = JoinSet::new();
     loop {
         let phase = load.phase();
         if phase == Phase::Aborted {
             return Ok(());
         }
         app.update(phase, load.vus(), load.snapshot());
-        if let Some(task) = sending.take_if(|task| task.is_finished()) {
-            let outcome = runtime.block_on(task);
+        if let Some(outcome) = sending.try_join_next() {
             app.show_resent(outcome.unwrap_or_else(|err| Err(err.to_string())));
         }
         terminal.draw(|frame| ui::draw(frame, &mut app))?;
@@ -93,16 +93,17 @@ fn show(
             }
             Action::SetVus(vus) => load.set_vus(vus),
             Action::Edit(path) => {
-                if let Some(task) = sending.take() {
-                    task.abort();
-                }
+                sending = JoinSet::new();
                 ratatui::try_restore()?;
                 let edited = editor::edit(&path);
                 *terminal = ratatui::try_init()?;
                 // Not every terminal starts with an empty alternate screen.
                 terminal.clear()?;
-                match edited.and_then(|()| resend(&path, runtime, options.reload.as_ref())) {
-                    Ok(task) => sending = Some(task),
+                match edited.and_then(|()| reload(options.reload.as_ref())) {
+                    Ok(test) => {
+                        let replay = async move { replay(&test, &path).await };
+                        sending.spawn_on(replay, runtime);
+                    }
                     Err(message) => app.show_resent(Err(message)),
                 }
             }
@@ -110,14 +111,12 @@ fn show(
     }
 }
 
-fn resend(
-    path: &Path,
-    runtime: &Handle,
-    reload: Option<&Reload>,
-) -> Result<JoinHandle<Result<Replay, String>>, String> {
-    let test = reload.ok_or("this request cannot be sent again")?()?;
-    let path = PathBuf::from(path);
-    Ok(runtime.spawn(async move { test.replay(&path).await.map_err(|err| err.to_string()) }))
+fn reload(reload: Option<&Reload>) -> Result<LoadTest, String> {
+    reload.ok_or("this request cannot be sent again")?()
+}
+
+async fn replay(test: &LoadTest, path: &Path) -> Result<Replay, String> {
+    test.replay(path).await.map_err(|err| err.to_string())
 }
 
 /// Placeholder that the CLI uses until `brunt load` calls [`run`].

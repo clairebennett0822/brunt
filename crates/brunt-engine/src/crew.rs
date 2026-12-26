@@ -177,7 +177,7 @@ impl Worker<'_> {
     async fn drive(mut self) -> Result<End, EngineError> {
         let arrivals = self.shared.arrivals();
         loop {
-            if self.is_over() {
+            if Instant::now() >= self.shared.end(&self.timeline) {
                 return Ok(End::TestOver);
             }
             if self.index >= *self.shared.vus.borrow() {
@@ -192,10 +192,6 @@ impl Worker<'_> {
             };
             self.iterate(queued_since).await?;
         }
-    }
-
-    fn is_over(&self) -> bool {
-        Instant::now() >= self.shared.end(&self.timeline)
     }
 
     /// Takes the next iteration of a fixed-rate test and waits until it is
@@ -231,12 +227,12 @@ impl Worker<'_> {
         let steps = &self.shared.test.plan.steps;
         let mut unsent = 0;
         for (index, step) in steps.iter().enumerate() {
-            if index > 0 && self.is_over() {
-                break;
-            }
             // Later steps are due once the previous response has arrived.
             let queued_since = queued_since.filter(|_| index == 0);
-            match self.user.run(step).await? {
+            let (shared, timeline) = (self.shared, self.timeline);
+            let is_over = |now| now >= shared.end(&timeline);
+            match self.user.run(step, is_over).await? {
+                Outcome::TooLate => break,
                 Outcome::Sent(exchange) => {
                     let since = queued_since.unwrap_or(exchange.sent);
                     self.record(index, since, *exchange);
@@ -299,7 +295,7 @@ impl Worker<'_> {
     }
 
     fn is_measured(&self, since: Instant) -> bool {
-        (self.timeline.measure..self.timeline.end).contains(&since)
+        (self.timeline.measure..self.shared.end(&self.timeline)).contains(&since)
     }
 
     /// Measured time that had passed at `instant`.

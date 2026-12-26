@@ -425,11 +425,16 @@ async fn dropping_the_handle_aborts_the_test() {
     .await;
     let test = LoadTest::new(plan(&url, &[], &[("/", "")]), concurrency(2, 60_000)).unwrap();
     let run = test.start();
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let started = async {
+        while *count.lock().unwrap() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let waited = tokio::time::timeout(Duration::from_secs(5), started).await;
+    assert!(waited.is_ok(), "no request arrived");
     drop(run);
     tokio::time::sleep(Duration::from_millis(50)).await;
     let after_drop = *count.lock().unwrap();
-    assert!(after_drop > 0);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(*count.lock().unwrap(), after_drop);
 }

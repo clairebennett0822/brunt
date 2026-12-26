@@ -88,6 +88,25 @@ impl History {
             between(before.failed, after.failed),
         ])
     }
+
+    /// Seconds and milliseconds of the points that have a latency. The line
+    /// begins where the interval of the first one does.
+    pub fn latencies(&self, latency: fn(&Point) -> Option<Duration>) -> Vec<(f64, f64)> {
+        let millis = |point| latency(point).map(|latency| latency.as_secs_f64() * 1000.0);
+        let mut line = Vec::new();
+        let [mut begin, _] = self.window();
+        for point in &self.points {
+            let at = point.at.as_secs_f64();
+            if let Some(millis) = millis(point) {
+                if line.is_empty() {
+                    line.push((begin, millis));
+                }
+                line.push((at, millis));
+            }
+            begin = at;
+        }
+        line
+    }
 }
 
 #[cfg(test)]
@@ -139,5 +158,29 @@ mod tests {
         assert_eq!(history.rates_at(1.5), Some([20.0, 40.0]));
         assert_eq!(history.rates_at(2.0), Some([30.0, 60.0]));
         assert_eq!(history.rates_at(2.1), None);
+    }
+
+    #[test]
+    fn latencies_begin_with_the_first_success() {
+        let mut history = History::default();
+        let mut stats = Stats::default();
+        let seconds = |history: &History| -> Vec<f64> {
+            let line = history.latencies(|point| point.p50);
+            line.into_iter().map(|(seconds, _)| seconds).collect()
+        };
+        for second in 1..=3 {
+            stats.record_failure(ErrorKind::Timeout);
+            history.update(Duration::from_secs(second), &stats);
+        }
+        assert!(seconds(&history).is_empty());
+        for second in 4..=5 {
+            stats.record_success(Duration::from_millis(1));
+            history.update(Duration::from_secs(second), &stats);
+        }
+        assert_eq!(seconds(&history), [3.0, 4.0, 5.0]);
+
+        let mut history = History::default();
+        history.update(Duration::from_secs(1), &stats);
+        assert_eq!(seconds(&history), [0.0, 1.0]);
     }
 }

@@ -52,25 +52,31 @@ brunt send examples/shop/auth/login.yml --env local
 # 压测示例中的多步骤场景
 brunt load examples/shop --scenario checkout
 
-# 直接通过 URL 或 curl 命令发送/压测
-brunt send https://httpbin.org/get
+# 直接通过 curl 命令对演示服务器发起压测
 brunt load 'curl -H "Authorization: Bearer demo-token" http://127.0.0.1:8080/orders' -c 20 -d 15s
+
+# 固定到达率压测（默认启用协调遗漏修正，最多使用 20 个 VU）
+brunt load examples/shop --scenario checkout --rate 50 -c 20 -d 10s
+
+# 保留实时 TUI 或文本摘要的同时写出 JSON 基线报告
+brunt load examples/shop --scenario checkout -o main.json
+
+# CI 回归对比与阈值门禁
+brunt load examples/shop --scenario checkout --baseline main.json -o now.json --fail-if 'p99 > +20%' --fail-if 'error_rate > 1%'
+brunt compare main.json now.json
+```
+
+### 针对自有集合的常用命令
+
+```bash
+# 无需集合文件，直接发送任意 URL
+brunt send https://httpbin.org/get
 
 # 压测单个 OpenCollection YAML 请求或整个集合目录
 brunt load users/list.yml -c 50 -d 30s
 
-# 压测 brunt.yml 中定义的多步骤场景
+# 显式放行远端主机执行压测（默认出于安全禁止对非本机发压）
 brunt load --scenario checkout --allow-host staging.example.com
-
-# 固定到达率压测（默认启用协调遗漏修正，最多使用 200 个 VU）
-brunt load users/list.yml --rate 500 -c 200 -d 30s
-
-# 保留实时 TUI 或文本摘要的同时写出 JSON 基线报告
-brunt load --scenario checkout -o main.json
-
-# CI 回归对比与阈值门禁
-brunt load --scenario checkout --baseline main.json -o now.json --fail-if 'p99 > +20%' --fail-if 'error_rate > 1%'
-brunt compare main.json now.json
 ```
 
 ### 交互式 TUI 快捷键

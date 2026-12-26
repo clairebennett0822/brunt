@@ -43,7 +43,7 @@ node examples/shop/server.mjs
 Then, in a second terminal:
 
 ```bash
-# Pre-flight check a collection or scenario (never silently skips unsupported scripts)
+# Pre-flight check the example scenario (never silently skips unsupported scripts)
 brunt check examples/shop --scenario checkout
 
 # Send a single request with full request/response details and phase timings
@@ -52,25 +52,31 @@ brunt send examples/shop/auth/login.yml --env local
 # Load test the example's multi-step scenario
 brunt load examples/shop --scenario checkout
 
-# Send or load test directly from a URL or curl command
-brunt send https://httpbin.org/get
+# Load test directly from a curl command against the demo server
 brunt load 'curl -H "Authorization: Bearer demo-token" http://127.0.0.1:8080/orders' -c 20 -d 15s
+
+# Fixed arrival rate (CO-corrected by default) with a cap of 20 VUs
+brunt load examples/shop --scenario checkout --rate 50 -c 20 -d 10s
+
+# Save a JSON baseline while keeping the live TUI or plain-text summary
+brunt load examples/shop --scenario checkout -o main.json
+
+# CI regression gate against a saved baseline
+brunt load examples/shop --scenario checkout --baseline main.json -o now.json --fail-if 'p99 > +20%' --fail-if 'error_rate > 1%'
+brunt compare main.json now.json
+```
+
+### Common usage against your own collections
+
+```bash
+# Send any direct URL without a collection
+brunt send https://httpbin.org/get
 
 # Load test a single OpenCollection YAML request or collection directory
 brunt load users/list.yml -c 50 -d 30s
 
-# Load test a multi-step scenario defined in brunt.yml
+# Load test a remote host explicitly (blocked by default for safety)
 brunt load --scenario checkout --allow-host staging.example.com
-
-# Fixed arrival rate (CO-corrected by default) with a cap of 200 VUs
-brunt load users/list.yml --rate 500 -c 200 -d 30s
-
-# Save a JSON baseline while keeping the live TUI or plain-text summary
-brunt load --scenario checkout -o main.json
-
-# CI regression gate against a saved baseline
-brunt load --scenario checkout --baseline main.json -o now.json --fail-if 'p99 > +20%' --fail-if 'error_rate > 1%'
-brunt compare main.json now.json
 ```
 
 ### Interactive TUI Controls

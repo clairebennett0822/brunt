@@ -11,16 +11,17 @@ use serde::{Deserialize, Deserializer};
 use crate::brunt_config::load_brunt_config;
 use crate::model::merge_header_scope;
 use crate::serde_util::{
-    collect_unknown_fields, deserialize_null_default, deserialize_opt_scalar_string,
-    deserialize_opt_variable_value, deserialize_scalar_string, parse_yaml_with_lines,
+    collect_unknown_fields, deserialize_null_default, deserialize_opt_bool_loose,
+    deserialize_opt_scalar_string, deserialize_opt_variable_value, deserialize_scalar_string,
+    parse_yaml_with_lines,
 };
 use crate::yaml_lines::YamlLineIndex;
 use crate::{
     ActionPhase, ActionSelector, ActionVariable, ApiKeyPlacement, Assertion, AuthConfig,
-    BruntConfig, Collection, CollectionError, CollectionItem, Environment, Folder, HttpMethod,
-    InvalidFile, KeyValue, LoadedRequest, MultipartField, MultipartValue, Param, ParamKind,
-    ParseWarning, RequestBody, RequestSettings, RequestSpec, ResolvedAuth, RuntimeAction,
-    RuntimeSpec, Script, ScriptPhase, UnsupportedRequest, Variable,
+    BruntConfig, BundledManifest, Collection, CollectionError, CollectionItem, Environment, Folder,
+    HttpMethod, InvalidFile, KeyValue, LoadedRequest, MultipartField, MultipartValue, Param,
+    ParamKind, ParseWarning, RequestBody, RequestSettings, RequestSpec, ResolvedAuth,
+    RuntimeAction, RuntimeSpec, Script, ScriptPhase, UnsupportedRequest, Variable,
 };
 
 const ROOT_FILENAMES: [&str; 2] = ["opencollection.yml", "opencollection.yaml"];
@@ -49,14 +50,94 @@ struct RawOpenCollection {
     runtime: Option<RawScopeRuntime>,
     #[serde(default)]
     auth: Option<RawAuth>,
-    #[serde(default, rename = "bundled")]
-    _bundled: Option<IgnoredAny>,
+    #[serde(default, deserialize_with = "deserialize_opt_bool_loose")]
+    bundled: Option<bool>,
+    #[serde(default)]
+    items: Option<RawBundledItems>,
     #[serde(default)]
     extensions: Option<RawExtensions>,
     #[serde(default, rename = "docs")]
     _docs: Option<IgnoredAny>,
     #[serde(flatten)]
     extra: BTreeMap<String, IgnoredAny>,
+}
+
+/// Tracks whether an `opencollection.yml` manifest contains inline `items`
+/// (as used by single-file bundled OpenCollection exports).
+#[derive(Debug, Default)]
+struct RawBundledItems {
+    has_entries: bool,
+}
+
+impl<'de> Deserialize<'de> for RawBundledItems {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct BundledItemsVisitor;
+
+        impl<'de> Visitor<'de> for BundledItemsVisitor {
+            type Value = RawBundledItems;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a sequence, mapping, or null for OpenCollection `items`")
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(RawBundledItems { has_entries: false })
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(RawBundledItems { has_entries: false })
+            }
+
+            fn visit_some<D: Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                deserializer.deserialize_any(BundledItemsVisitor)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut count = 0usize;
+                while seq.next_element::<IgnoredAny>()?.is_some() {
+                    count += 1;
+                }
+                Ok(RawBundledItems {
+                    has_entries: count > 0,
+                })
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut count = 0usize;
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {
+                    count += 1;
+                }
+                Ok(RawBundledItems {
+                    has_entries: count > 0,
+                })
+            }
+
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(RawBundledItems { has_entries: false })
+            }
+
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(RawBundledItems { has_entries: false })
+            }
+
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(RawBundledItems { has_entries: false })
+            }
+
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(RawBundledItems { has_entries: false })
+            }
+
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(RawBundledItems { has_entries: false })
+            }
+        }
+
+        deserializer.deserialize_any(BundledItemsVisitor)
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -172,6 +253,16 @@ struct RawScopeRuntime {
 /// stray OpenAPI/Swagger/AsyncAPI documents are detected cleanly.
 #[derive(Debug, Default, Deserialize)]
 struct RawFileProbe {
+    #[serde(
+        default,
+        alias = "openCollection",
+        deserialize_with = "deserialize_opt_scalar_string"
+    )]
+    opencollection: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_bool_loose")]
+    bundled: Option<bool>,
+    #[serde(default)]
+    items: Option<RawBundledItems>,
     #[serde(default)]
     info: Option<RawProbeInfo>,
     #[serde(default)]
@@ -992,6 +1083,7 @@ pub fn load_collection(root: impl AsRef<Path>) -> Result<Collection, CollectionE
         brunt_config,
         warnings,
         invalid_files,
+        bundled_manifest: parsed_root.bundled_manifest,
     })
 }
 
@@ -1164,6 +1256,7 @@ struct ParsedRoot {
     scripts: Vec<Script>,
     actions: Vec<RuntimeAction>,
     ignore: Vec<String>,
+    bundled_manifest: Option<BundledManifest>,
 }
 
 struct ParsedFolder {
@@ -1204,11 +1297,27 @@ fn load_root_manifest(
             scripts: Vec::new(),
             actions: Vec::new(),
             ignore: Vec::new(),
+            bundled_manifest: None,
         });
     }
 
     let (raw, lines): (RawOpenCollection, _) = parse_yaml_with_lines(&content, Some(path))?;
     collect_unknown_fields(&raw.extra, "", Some(path), &lines, warnings);
+
+    let has_inline_items = raw.items.as_ref().is_some_and(|items| items.has_entries);
+    let bundled_manifest = if raw.bundled == Some(true) || has_inline_items {
+        let line = if has_inline_items {
+            lines.line_of("items").or_else(|| lines.line_of("bundled"))
+        } else {
+            lines.line_of("bundled").or_else(|| lines.line_of("items"))
+        };
+        Some(BundledManifest {
+            path: path.to_path_buf(),
+            line,
+        })
+    } else {
+        None
+    };
 
     let (name, version) = match raw.info {
         Some(info) => {
@@ -1282,6 +1391,7 @@ fn load_root_manifest(
         scripts,
         actions,
         ignore,
+        bundled_manifest,
     })
 }
 
@@ -1651,9 +1761,29 @@ fn parse_request_file_yaml(
         .unwrap_or("request")
         .to_owned();
 
-    // Probe top-level metadata first so non-HTTP request types (`websocket`, `graphql`, `grpc`)
-    // skip HTTP-only deserialization and stray OpenAPI/Swagger/AsyncAPI specs are skipped cleanly.
+    // Probe top-level metadata first so bundled manifests, non-HTTP request types
+    // (`websocket`, `graphql`, `grpc`), and stray OpenAPI/Swagger/AsyncAPI specs are
+    // handled cleanly before HTTP-only deserialization.
     let (probe, probe_lines): (RawFileProbe, _) = parse_yaml_with_lines(yaml, source_path)?;
+    if probe.http.is_none() {
+        let has_inline_items = probe.items.as_ref().is_some_and(|items| items.has_entries);
+        if probe.bundled == Some(true) || (probe.opencollection.is_some() && has_inline_items) {
+            return Err(CollectionError::InvalidRequest {
+                path: source_path
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from("<inline>")),
+                message: "bundled OpenCollection format (`bundled: true` / inline `items:`) is not supported; export or open the collection as a directory of individual request YAML files".to_owned(),
+            });
+        }
+        if probe.opencollection.is_some() {
+            return Err(CollectionError::InvalidRequest {
+                path: source_path
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from("<inline>")),
+                message: "file is an OpenCollection root manifest (`opencollection.yml`), not a single request file; pass its directory instead".to_owned(),
+            });
+        }
+    }
     if let Some(info) = &probe.info {
         if let Some(kind_str) = info.kind.as_deref() {
             if !kind_str.eq_ignore_ascii_case("http") {

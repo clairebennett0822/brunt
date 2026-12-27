@@ -19,6 +19,8 @@ struct CheckJsonOutput {
     scenario: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     environment: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    available_environments: Vec<String>,
     ok: bool,
     summary: CheckSummaryJson,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -30,6 +32,7 @@ struct CheckJsonOutput {
 struct CheckSummaryJson {
     total: usize,
     loadable: usize,
+    missing_variables: usize,
     unsupported: usize,
     loadable_pct: f64,
     lowered_scripts: usize,
@@ -78,7 +81,7 @@ pub fn run(args: CheckArgs) -> ExitCode {
         options = options.with_var(k.clone(), v.clone());
     }
 
-    let report = if path.is_dir() {
+    let (report, available_envs, effective_env) = if path.is_dir() {
         let collection = match load_collection(path) {
             Ok(col) => col,
             Err(err) => {
@@ -86,10 +89,23 @@ pub fn run(args: CheckArgs) -> ExitCode {
                 return ExitCode::from(EXIT_USAGE_ERROR);
             }
         };
-        match args.scenario.as_deref() {
+        let available_envs = sorted_environment_names(&collection.environments);
+        let effective_env = args.env.clone().or_else(|| {
+            args.scenario.as_deref().and_then(|scenario| {
+                collection
+                    .brunt_config
+                    .as_ref()?
+                    .scenarios
+                    .get(scenario)?
+                    .env
+                    .clone()
+            })
+        });
+        let report = match args.scenario.as_deref() {
             Some(scenario) => check_scenario(&collection, scenario, &options),
             None => check_collection(&collection, &options),
-        }
+        };
+        (report, available_envs, effective_env)
     } else {
         if args.scenario.is_some() {
             eprintln!(
@@ -104,11 +120,13 @@ pub fn run(args: CheckArgs) -> ExitCode {
                 return ExitCode::from(EXIT_USAGE_ERROR);
             }
         };
-        check_loaded_request(&loaded, &options)
+        let available_envs = sorted_environment_names(&loaded.environments);
+        let report = check_loaded_request(&loaded, &options);
+        (report, available_envs, args.env.clone())
     };
 
     if args.json {
-        let json_output = build_json_output(path, &args, &report);
+        let json_output = build_json_output(path, &args, &report, &available_envs);
         match serde_json::to_string_pretty(&json_output) {
             Ok(json) => println!("{json}"),
             Err(err) => {
@@ -117,7 +135,16 @@ pub fn run(args: CheckArgs) -> ExitCode {
             }
         }
     } else {
-        print!("{}", format_check_text(path, &args, &report));
+        print!(
+            "{}",
+            format_check_text(
+                path,
+                &args,
+                &report,
+                &available_envs,
+                effective_env.as_deref()
+            )
+        );
     }
 
     if report.is_ok() {
@@ -153,12 +180,27 @@ pub fn detect_legacy_bru_message(path: &Path) -> Option<String> {
     None
 }
 
-fn build_json_output(path: &Path, args: &CheckArgs, report: &CheckReport) -> CheckJsonOutput {
+fn sorted_environment_names(
+    envs: &std::collections::BTreeMap<String, brunt_collection::Environment>,
+) -> Vec<String> {
+    let mut names: Vec<String> = envs.values().map(|env| env.name.clone()).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn build_json_output(
+    path: &Path,
+    args: &CheckArgs,
+    report: &CheckReport,
+    available_envs: &[String],
+) -> CheckJsonOutput {
     let total = report.requests.len();
     let loadable = report.loadable_count();
+    let missing_variables = report.missing_variables_count();
     let unsupported = report.unsupported_count();
     let loadable_pct = if total == 0 {
-        100.0
+        0.0
     } else {
         (loadable as f64 / total as f64) * 100.0
     };
@@ -168,10 +210,12 @@ fn build_json_output(path: &Path, args: &CheckArgs, report: &CheckReport) -> Che
         target: path.display().to_string(),
         scenario: args.scenario.clone(),
         environment: args.env.clone(),
+        available_environments: available_envs.to_vec(),
         ok: report.is_ok(),
         summary: CheckSummaryJson {
             total,
             loadable,
+            missing_variables,
             unsupported,
             loadable_pct,
             lowered_scripts,
@@ -187,6 +231,7 @@ fn build_json_output(path: &Path, args: &CheckArgs, report: &CheckReport) -> Che
                 source_path: r.source_path.as_ref().map(|p| p.display().to_string()),
                 status: match r.status {
                     RequestStatus::Loadable => "loadable",
+                    RequestStatus::MissingVariables => "missing_variables",
                     RequestStatus::Unsupported => "unsupported",
                 },
                 lowered_scripts: r.lowered_scripts,
@@ -209,7 +254,13 @@ fn diag_to_json(d: &Diagnostic) -> DiagnosticJson {
     }
 }
 
-fn format_check_text(path: &Path, args: &CheckArgs, report: &CheckReport) -> String {
+fn format_check_text(
+    path: &Path,
+    args: &CheckArgs,
+    report: &CheckReport,
+    available_envs: &[String],
+    effective_env: Option<&str>,
+) -> String {
     let mut out = String::new();
     let _ = write!(out, "Check: {}", path.display());
     if let Some(scenario) = &args.scenario {
@@ -233,6 +284,7 @@ fn format_check_text(path: &Path, args: &CheckArgs, report: &CheckReport) -> Str
         for req in &report.requests {
             let tag = match req.status {
                 RequestStatus::Loadable => "OK  ",
+                RequestStatus::MissingVariables => "VARS",
                 RequestStatus::Unsupported => "FAIL",
             };
             let _ = write!(out, "[{tag}] {}", req.name);
@@ -257,9 +309,10 @@ fn format_check_text(path: &Path, args: &CheckArgs, report: &CheckReport) -> Str
 
     let total = report.requests.len();
     let loadable = report.loadable_count();
+    let missing_vars = report.missing_variables_count();
     let unsupported = report.unsupported_count();
     let pct = if total == 0 {
-        100.0
+        0.0
     } else {
         (loadable as f64 / total as f64) * 100.0
     };
@@ -270,12 +323,27 @@ fn format_check_text(path: &Path, args: &CheckArgs, report: &CheckReport) -> Str
     out.push('\n');
     let _ = write!(
         out,
-        "Summary: {loadable}/{total} loadable ({pct:.1}%), {unsupported} unsupported, {errors} error(s), {warnings} warning(s)"
+        "Summary: {loadable}/{total} loadable ({pct:.1}%), {missing_vars} missing vars, {unsupported} unsupported, {errors} error(s), {warnings} warning(s)"
     );
     if lowered > 0 {
         let _ = write!(out, ", {lowered} lowered script(s)");
     }
     out.push('\n');
+
+    if missing_vars > 0 {
+        if effective_env.is_none() && !available_envs.is_empty() {
+            let _ = writeln!(
+                out,
+                "Hint: {missing_vars} request(s) only need local variable values. Try `--env <name>` (available: {}) or pass `--var KEY=VALUE`.",
+                available_envs.join(", ")
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "Hint: {missing_vars} request(s) only need local variable values. Pass them with `--var KEY=VALUE` or set referenced process environment variables."
+            );
+        }
+    }
 
     out
 }

@@ -12,12 +12,15 @@ pub enum DiagnosticSeverity {
 /// Machine-readable category for pre-flight diagnostics (`brunt check`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DiagnosticKind {
+    UnsupportedFormat,
+    EmptyCollection,
     UnsupportedRequestType,
     UnsupportedAuth,
     UnsupportedBody,
     UnsupportedScript,
     UnsupportedAction,
     UnsupportedAssertion,
+    UnsupportedDynamicVariable,
     MissingVariable,
     MissingSecretVariable,
     VariableCycle,
@@ -36,12 +39,15 @@ impl DiagnosticKind {
     /// Returns a stable snake_case identifier for JSON diagnostics and CLI output.
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::UnsupportedFormat => "unsupported_format",
+            Self::EmptyCollection => "empty_collection",
             Self::UnsupportedRequestType => "unsupported_request_type",
             Self::UnsupportedAuth => "unsupported_auth",
             Self::UnsupportedBody => "unsupported_body",
             Self::UnsupportedScript => "unsupported_script",
             Self::UnsupportedAction => "unsupported_action",
             Self::UnsupportedAssertion => "unsupported_assertion",
+            Self::UnsupportedDynamicVariable => "unsupported_dynamic_variable",
             Self::MissingVariable => "missing_variable",
             Self::MissingSecretVariable => "missing_secret_variable",
             Self::VariableCycle => "variable_cycle",
@@ -124,7 +130,11 @@ impl fmt::Display for Diagnostic {
 pub enum RequestStatus {
     /// Request can be compiled and executed cleanly by `brunt`.
     Loadable,
-    /// Request has one or more blocking errors (unsupported script, auth, body, missing vars, etc.).
+    /// Request uses only supported features, but requires local variable or secret values
+    /// (via `--env`, `--var`, or process environment variables).
+    MissingVariables,
+    /// Request has one or more unsupported features or structural errors
+    /// (unsupported script, auth, body, request type, assertion, parse error, etc.).
     Unsupported,
 }
 
@@ -142,6 +152,14 @@ pub struct RequestCheck {
 impl RequestCheck {
     pub fn is_loadable(&self) -> bool {
         self.status == RequestStatus::Loadable
+    }
+
+    pub fn is_missing_variables(&self) -> bool {
+        self.status == RequestStatus::MissingVariables
+    }
+
+    pub fn is_unsupported(&self) -> bool {
+        self.status == RequestStatus::Unsupported
     }
 
     pub fn error_count(&self) -> usize {
@@ -164,8 +182,15 @@ impl CheckReport {
         self.requests.iter().filter(|r| r.is_loadable()).count()
     }
 
+    pub fn missing_variables_count(&self) -> usize {
+        self.requests
+            .iter()
+            .filter(|r| r.is_missing_variables())
+            .count()
+    }
+
     pub fn unsupported_count(&self) -> usize {
-        self.requests.iter().filter(|r| !r.is_loadable()).count()
+        self.requests.iter().filter(|r| r.is_unsupported()).count()
     }
 
     /// Returns all diagnostics (global + per-request) in deterministic order.

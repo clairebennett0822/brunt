@@ -32,6 +32,8 @@ cargo install --git https://github.com/clairebennett0822/brunt brunt
 
 Linux（`x86_64`）、macOS（`aarch64` / `x86_64`）、Windows（`x86_64`）向けのアーカイブと `SHA256SUMS.txt` を [GitHub Releases](https://github.com/clairebennett0822/brunt/releases) からダウンロードできます。
 
+> **macOS に関する注意**：ビルド済みの macOS バイナリは署名・公証されていません。ブラウザからダウンロードすると Gatekeeper にブロックされる場合があるため、展開後に `xattr -d com.apple.quarantine ./brunt` を実行するか、`cargo` でソースからインストールしてください。
+
 ## クイックスタート
 
 リポジトリ同梱のサンプルコレクション [`examples/shop/`](../examples/shop/) で試せます。まずデモサーバーを起動します（必要なのは Node.js だけです）：
@@ -142,7 +144,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-`brunt` の一部は AI コーディング支援を用いて開発されています。すべてのコード、テスト、ベンチマークはレビューされ、CI で検証されています。
+`brunt` の一部は AI コーディング支援を用いて開発されています。テストは CI で実行され、ベンチマークは手動実行ですが `scripts/bench.sh` で再現できます。
 
 ## ライセンス
 

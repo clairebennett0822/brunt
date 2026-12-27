@@ -32,6 +32,8 @@ cargo install --git https://github.com/clairebennett0822/brunt brunt
 
 可从 [GitHub Releases](https://github.com/clairebennett0822/brunt/releases) 下载 Linux（`x86_64`）、macOS（`aarch64` / `x86_64`）与 Windows（`x86_64`）压缩包，并附带 `SHA256SUMS.txt` 校验文件。
 
+> **macOS 提示**：预编译的 macOS 二进制尚未经过代码签名或 Apple 公证。通过浏览器下载时可能会被 Gatekeeper 拦截；解压后可执行 `xattr -d com.apple.quarantine ./brunt` 解除隔离，或使用 `cargo` 从源码安装。
+
 ## 快速开始
 
 可以直接使用仓库自带的多步骤 OpenCollection 示例集合 [`examples/shop/`](../examples/shop/)。请先启动它的演示服务器（只需要 Node.js）：
@@ -144,7 +146,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-`brunt` 的部分代码在 AI 编程助手协助下完成；所有代码、测试与基准数据均经过人工审阅并在 CI 中验证。
+`brunt` 的部分代码在 AI 编程助手协助下完成。测试在 CI 中运行；基准测试由人工执行，可通过 `scripts/bench.sh` 复现。
 
 ## 许可证
 

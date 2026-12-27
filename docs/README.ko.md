@@ -32,6 +32,8 @@ cargo install --git https://github.com/clairebennett0822/brunt brunt
 
 [GitHub Releases](https://github.com/clairebennett0822/brunt/releases)에서 Linux(`x86_64`), macOS(`aarch64` / `x86_64`), Windows(`x86_64`) 아카이브와 `SHA256SUMS.txt`를 받을 수 있습니다.
 
+> **macOS 참고:** 사전 빌드된 macOS 바이너리는 코드 서명 및 Apple 공증이 되어 있지 않습니다. 브라우저로 내려받으면 Gatekeeper가 실행을 차단할 수 있으므로, 압축 해제 후 `xattr -d com.apple.quarantine ./brunt`를 실행하거나 `cargo`로 소스에서 설치하세요.
+
 ## 빠른 시작
 
 저장소에 포함된 멀티스텝 OpenCollection 예제 [`examples/shop/`](../examples/shop/)로 바로 시작할 수 있습니다. 먼저 데모 서버를 실행하세요(Node.js만 있으면 됩니다):
@@ -142,7 +144,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-`brunt`의 일부는 AI 코딩 도구의 도움을 받아 개발되었으며, 모든 코드·테스트·벤치마크는 리뷰를 거쳐 CI에서 검증됩니다.
+`brunt`의 일부는 AI 코딩 도구의 도움을 받아 개발되었습니다. 테스트는 CI에서 실행되며, 벤치마크는 수동으로 실행하고 `scripts/bench.sh`로 재현할 수 있습니다.
 
 ## 라이선스
 

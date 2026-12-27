@@ -32,6 +32,8 @@ cargo install --git https://github.com/clairebennett0822/brunt brunt
 
 Download archives for Linux (`x86_64`), macOS (`aarch64` / `x86_64`), and Windows (`x86_64`) from [GitHub Releases](https://github.com/clairebennett0822/brunt/releases) (verified with `SHA256SUMS.txt`).
 
+> **macOS note:** Prebuilt macOS binaries are not signed or notarized. If you download the archive in a browser, Gatekeeper may block the binary; remove the quarantine attribute with `xattr -d com.apple.quarantine ./brunt` after extracting, or build from source with `cargo`.
+
 ## Quick Start
 
 Try the included multi-step OpenCollection example in [`examples/shop/`](examples/shop/). Start its demo server first, which only needs Node.js:
@@ -158,7 +160,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Parts of `brunt` were built with AI coding assistance; all code, tests, and benchmarks are reviewed and verified in CI.
+Parts of `brunt` were built with AI coding assistance. Tests run in CI; benchmarks are run manually and can be reproduced with `scripts/bench.sh`.
 
 ## License
 

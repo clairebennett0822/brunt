@@ -1,0 +1,70 @@
+name: Beta feedback
+description: Share sanitized results from trying brunt on your Bruno (OpenCollection YAML) collection
+title: "[beta] "
+labels: ["beta-feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying `brunt` on your own collection!
+        **Please do not include secrets, tokens, or private URLs/payloads** — sanitized counts and diagnostic categories are all we need.
+
+  - type: input
+    id: environment
+    attributes:
+      label: OS and install method
+      description: Which platform and installation path did you use?
+      placeholder: e.g. macOS arm64 prebuilt archive, Linux x86_64 cargo install, Windows zip
+    validations:
+      required: true
+
+  - type: textarea
+    id: previous_workflow
+    attributes:
+      label: Previous performance check workflow
+      description: How did you last run a local or CI performance check for this collection?
+      placeholder: e.g. separate k6/Artillery/JMeter script, Bruno parallel runs, ad-hoc wrk/oha, or haven't run one yet
+    validations:
+      required: false
+
+  - type: textarea
+    id: preflight_results
+    attributes:
+      label: Sanitized `brunt check` results
+      description: Share counts (`loadable`, `missing vars`, `unsupported`) and top blocking diagnostic kinds (without private filenames or secrets).
+      placeholder: "e.g. 12/20 loadable, 3 missing vars, 5 unsupported (3 JS tests, 2 GraphQL)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: load_run
+    attributes:
+      label: Did you complete a load run against a local or authorized test service?
+      options:
+        - Yes, single OpenCollection YAML request
+        - Yes, multi-step scenario (brunt.yml)
+        - Yes, collection directory
+        - Yes, curl command or direct URL
+        - No, blocked during install or brunt check
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: useful_features
+    attributes:
+      label: Which parts were useful (or would bring you back)?
+      options:
+        - label: Pre-flight `brunt check` compatibility report (`[VARS]` vs `[FAIL]`)
+        - label: Local `brunt load` with live TUI dashboard
+        - label: Redacted failure inspector and `[e]` edit-and-resend
+        - label: Fixed arrival rate (`--rate`) with coordinated omission correction
+        - label: CI regression gates (`brunt compare`, `--fail-if`, JSON report)
+
+  - type: textarea
+    id: blockers_and_feedback
+    attributes:
+      label: Biggest blocker, friction point, or missing feature
+      description: What got in the way or stopped you from using `brunt` again or adding it to CI?
+      placeholder: e.g. legacy .bru files, JS pre-request/test scripts, ramp-up stages, CSV test data, macOS Gatekeeper warning
+    validations:
+      required: false

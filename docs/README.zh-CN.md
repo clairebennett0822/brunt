@@ -144,6 +144,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+`brunt` 的部分代码在 AI 编程助手协助下完成；所有代码、测试与基准数据均经过人工审阅并在 CI 中验证。
+
 ## 许可证
 
 本项目采用双许可证，你可任选其一使用：

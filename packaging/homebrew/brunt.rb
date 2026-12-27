@@ -4,7 +4,7 @@
 class Brunt < Formula
   desc "Load test Bruno (OpenCollection YAML) collections from the terminal"
   homepage "https://github.com/clairebennett0822/brunt"
-  version "0.1.0"
+  version "0.1.1"
   license any_of: ["MIT", "Apache-2.0"]
 
   on_macos do

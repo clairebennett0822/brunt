@@ -2,7 +2,7 @@
 
 [English](../README.md) | [简体中文](README.zh-CN.md) | **日本語** | [한국어](README.ko.md)
 
-**Bruno（OpenCollection YAML）コレクションを1行も書き換えずにターミナルから直接負荷テストし、失敗リクエストをその場で確認・編集・再送できるCLIツールです。**
+**Bruno（OpenCollection YAML）の HTTP リクエストをターミナルから直接負荷テストし、Coordinated Omission 補正済みの計測・CI 回帰ゲート・失敗リクエストのその場デバッグを行える CLI ツールです。**
 
 ![brunt ライブTUIダッシュボード・機密マスク済み失敗インスペクタ・その場編集再送デモ](assets/demo.gif)
 
@@ -12,7 +12,7 @@ APIリクエストがすでに [Bruno](https://www.usebruno.com/)（OpenCollecti
 
 `brunt` は単一のRustバイナリと共通の HTTP/1.1・HTTP/2（`hyper` + `rustls`）トランスポートで、単発デバッグと負荷テストの両方を実現します。
 
-- **移行不要の負荷テスト** — 単一の OpenCollection YAML、ディレクトリ全体、`curl` コマンド、URL直指定、または `brunt.yml` のマルチステップシナリオ（統計から除外される VU ごとの `setup`、コレクション/フォルダ認証の継承、宣言的な `runtime.actions` / `assertions`、単純な `bru.setVar` の静的変換）をそのまま実行。
+- **既存の HTTP リクエストを再利用** — 単一の OpenCollection YAML、ディレクトリ形式のコレクション、`curl` コマンド、URL 直指定、または `brunt.yml` のマルチステップシナリオ（統計から除外される VU ごとの `setup`、コレクション/フォルダ認証の継承、宣言的な `runtime.actions` / `assertions`、単純な `bru.setVar` の静的変換）をそのまま実行。事前に `brunt check` を走らせれば、実行可能なリクエスト・ローカル変数だけが必要なリクエスト・非対応機能を含むリクエストを明確に区別できます。
 - **信頼できるレイテンシ計測** — 固定同時接続（`-c`）と固定到着レート（`--rate`）に対応し、**Coordinated Omission（協調的省略）補正をデフォルトで有効化**。`HdrHistogram` によるパーセンタイル集計、VUごとの変数/Cookie分離、ウォームアップ除外、クライアント側ボトルネック警告を備えます。
 - **その場で失敗をデバッグ** — スループット・レイテンシ分布・`--fail-if` の判定を表示する `ratatui` 製ライブダッシュボード上で、`[Enter]` から原因別にまとめたマスク済みの失敗リクエスト/レスポンスを確認、`[e]` で `$EDITOR` を開いてYAMLを修正・即座に再送、`[+/-]` で実行中にVU数を調整できます。
 - **CI向け回帰ゲート** — パイプ出力やCI環境ではTUIを自動無効化。構造化JSONレポート出力（`--json` / `-o report.json`）、ベースライン比較（`brunt compare`）、`--fail-if` しきい値判定（終了コード `0` 成功 / `1` しきい値違反 / `2` 引数・設定エラー）を提供します。
@@ -43,13 +43,16 @@ node examples/shop/server.mjs
 次に、別のターミナルで実行します：
 
 ```bash
-# サンプルシナリオの事前チェック（非対応スクリプトを黙ってスキップせず行番号付きで報告）
-brunt check examples/shop --scenario checkout
-
-# 単発リクエストを送信し、リクエスト/レスポンス詳細とフェーズ別タイミングを表示
+# 単一の OpenCollection YAML リクエストから試す
+brunt check examples/shop/auth/login.yml --env local
 brunt send examples/shop/auth/login.yml --env local
+brunt load examples/shop/auth/login.yml --env local -c 10 -d 5s
 
-# サンプルのマルチステップシナリオを負荷テスト
+# 不足しているローカル変数やシークレットを --var で渡す
+brunt check examples/shop/orders/list.yml --env local --var token=demo-token
+
+# マルチステップシナリオの事前チェックと負荷テスト（非対応スクリプトを行番号付きで報告）
+brunt check examples/shop --scenario checkout
 brunt load examples/shop --scenario checkout
 
 # デモサーバーに対して curl コマンドから直接負荷テスト
@@ -86,6 +89,26 @@ brunt load --scenario checkout --allow-host staging.example.com
 - `e` — `$VISUAL` / `$EDITOR` で失敗リクエストのYAMLを開き、保存後に即再送
 - `+` / `-` — 実行中に仮想ユーザー数を増減
 - `q` / `Ctrl-C` — 終了して最終サマリーを表示
+
+## 対応範囲
+
+`brunt` はディレクトリ形式の OpenCollection YAML における宣言的な HTTP サブセットを対象としており、非対応の機能を黙ってスキップせずファイルパスと行番号付きで即座に失敗します。
+
+**対応済み：**
+
+- **入力形式**：ディレクトリ形式の OpenCollection YAML コレクション（`opencollection.yml`、`folder.yml`、個別リクエスト `.yml`、`environments/*.yml`）、単一リクエスト `.yml`、`curl` コマンド、HTTP/HTTPS URL 直指定、および任意の `brunt.yml` シナリオ。
+- **HTTP・認証**：HTTP/1.1 & HTTP/2、パス/クエリパラメータ、JSON/テキスト/XML/SPARQL/form-urlencoded/multipart ボディ、コレクション/フォルダ継承を含む `none` / `bearer` / `basic` / `apikey` 認証。
+- **変数・ランタイム**：`{{var}}` と `{{process.env.NAME}}` テンプレート、組み込み動的プレースホルダー（`{{$guid}}`、`{{$timestamp}}`、`{{$randomInt}}` など）、宣言的な `runtime.actions`（`set-variable`）および `runtime.assertions`、単純な `bru.setVar` / `bru.setEnvVar` の静的変換。
+- **負荷モデル**：固定同時接続（`-c`）と固定到着レート（`--rate`）、デフォルトの Coordinated Omission 補正およびウォームアップ除外。
+
+**未対応：**
+
+- 任意の JavaScript スクリプト（単純な `bru.setVar` / `bru.setEnvVar` を超える `pre-request`・`post-response`・`tests`・visualization）。
+- HTTP 以外のリクエスト種別（`gRPC`、`WebSocket`、`GraphQL`）。
+- 単一ファイルにバンドルされた OpenCollection（`bundled: true` / インライン `items:`）および旧形式の Bruno `.bru` / `bruno.json` コレクション。
+- OAuth 2.0 / AWS SigV4 認証フロー、段階的なランプアップ（ramp-up）、CSV などの外部テストデータ入力。
+
+負荷テスト前に `brunt check <collection-or-file>` を実行すると、`[VARS]`（対応済みだが `--env` や `--var KEY=VALUE` の指定のみ必要）と `[FAIL]`（非対応機能のファイル・行番号）を分けて確認できます。
 
 ## ベンチマークと精度検証
 

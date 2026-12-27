@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- Detect single-file bundled OpenCollection manifests (`bundled: true` or top-level inline `items:`) and fail pre-flight with an actionable `unsupported_format` diagnostic instead of reporting an empty green check.
+- Report `0.0%` instead of `100.0%` when `brunt check` discovers zero requests and fail pre-flight with an `empty_collection` error.
+
+### Changed
+
+- Distinguish requests blocked only by missing local/secret variables (`[VARS]` / `missing_variables`) from requests blocked by unsupported features (`[FAIL]` / `unsupported`) in `brunt check`, classify unsupported `{{$...}}` placeholders under `unsupported_dynamic_variable`, and print an actionable `--env` / `--var` hint when variables are missing.
+- Document the supported OpenCollection HTTP subset, unsupported features, and single-request Quick Start workflow across `README.md` and translated READMEs.
+
 ## [0.1.0] - 2026-12-26
 
 ### Added

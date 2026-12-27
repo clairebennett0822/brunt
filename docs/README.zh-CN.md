@@ -2,7 +2,7 @@
 
 [English](../README.md) | **简体中文** | [日本語](README.ja.md) | [한국어](README.ko.md)
 
-**在终端里直接对你的 Bruno（OpenCollection YAML）API 集合发起压测——一行不改——并原地查看、编辑和重发失败请求。**
+**在终端里直接压测你的 Bruno（OpenCollection YAML）HTTP 请求——默认开启协调遗漏修正、内置 CI 回归门禁，并支持原地查看、编辑与重发失败请求。**
 
 ![brunt 终端实时看板、脱敏失败检视与原地编辑重发演示](assets/demo.gif)
 
@@ -12,7 +12,7 @@
 
 `brunt` 用单个 Rust 二进制和同一套 HTTP/1.1 & HTTP/2（`hyper` + `rustls`）传输层同时解决单次调试和并发压测：
 
-- **零迁移压测**：直接运行单个 OpenCollection YAML 请求、整个目录、`curl` 命令、直连 URL，或 `brunt.yml` 多步骤场景（每个 VU 独立执行且不计入统计的 `setup` 登录步骤、集合/目录级认证继承、声明式 `runtime.actions` 与 `assertions`，以及静态翻译常见 `bru.setVar` 脚本）。
+- **复用现有 HTTP 请求**：直接运行单个 OpenCollection YAML 请求、目录式集合、`curl` 命令、直连 URL，或 `brunt.yml` 多步骤场景（每个 VU 独立执行且不计入统计的 `setup` 登录步骤、集合/目录级认证继承、声明式 `runtime.actions` 与 `assertions`，以及静态翻译常见 `bru.setVar` 脚本）。压测前先跑 `brunt check`，即可一眼区分哪些请求已就绪、哪些仅缺本地变量、哪些用到了暂不支持的特性。
 - **可信的延迟数据**：支持固定并发（`-c`）与固定到达率（`--rate`），**默认开启协调遗漏（Coordinated Omission）修正**，基于 `HdrHistogram` 聚合分位数，具备 VU 级变量/Cookie 隔离、预热排除与客户端瓶颈告警。
 - **原地失败调试**：内置 `ratatui` 实时终端看板，直接显示吞吐、延迟分布和 `--fail-if` 判定结果；按 `Enter` 查看按原因归组、自动脱敏的失败请求/响应样本，按 `e` 直接用 `$EDITOR` 打开请求 YAML 修改并立刻重发验证，按 `+`/`-` 动态调整并发 VU 数。
 - **开箱即用的 CI 回归门禁**：管道输出或 CI 环境自动关闭 TUI；支持导出结构化 JSON 报告（`--json` 或 `-o report.json`）、基线对比（`brunt compare`）与 `--fail-if` 阈值判断（退出码：`0` 通过、`1` 触发阈值、`2` 参数/配置错误）。
@@ -43,13 +43,16 @@ node examples/shop/server.mjs
 然后在另一个终端中运行：
 
 ```bash
-# 压测前兼容性预检（绝不静默跳过不支持的脚本，直接标出文件与行号）
-brunt check examples/shop --scenario checkout
-
-# 发送单次请求，查看完整请求/响应（默认脱敏）与各阶段耗时
+# 从单个 OpenCollection YAML 请求开始
+brunt check examples/shop/auth/login.yml --env local
 brunt send examples/shop/auth/login.yml --env local
+brunt load examples/shop/auth/login.yml --env local -c 10 -d 5s
 
-# 压测示例中的多步骤场景
+# 通过 --var 补充缺失的本地变量或密钥
+brunt check examples/shop/orders/list.yml --env local --var token=demo-token
+
+# 预检并压测多步骤场景（绝不静默跳过不支持的脚本，直接标出文件与行号）
+brunt check examples/shop --scenario checkout
 brunt load examples/shop --scenario checkout
 
 # 直接通过 curl 命令对演示服务器发起压测
@@ -88,6 +91,26 @@ brunt load --scenario checkout --allow-host staging.example.com
 - `e` — 用 `$VISUAL` / `$EDITOR` 打开失败请求 YAML 并原地重发
 - `+` / `-` — 运行中动态增减虚拟用户数
 - `q` / `Ctrl-C` — 提前停止并输出最终汇总报告
+
+## 支持范围
+
+`brunt` 面向 Bruno 目录式 OpenCollection YAML 的声明式 HTTP 子集；遇到不支持的特性时会快速失败并标出精确文件路径和行号，绝不静默跳过。
+
+**当前支持：**
+
+- **输入格式**：目录式 OpenCollection YAML 集合（`opencollection.yml`、`folder.yml`、单请求 `.yml`、`environments/*.yml`）、单个请求 `.yml` 文件、`curl` 命令、直连 HTTP/HTTPS URL 以及可选的 `brunt.yml` 场景配置。
+- **HTTP 与认证**：HTTP/1.1 & HTTP/2、路径/查询参数、JSON/文本/XML/SPARQL/表单/Multipart 请求体，以及 `none` / `bearer` / `basic` / `apikey` 认证及其集合/目录继承。
+- **变量与运行时**：`{{var}}` 与 `{{process.env.NAME}}` 模板、内置动态占位符（`{{$guid}}`、`{{$timestamp}}`、`{{$randomInt}}` 等）、声明式 `runtime.actions`（`set-variable`）与 `runtime.assertions`，以及简单 `bru.setVar` / `bru.setEnvVar` 赋值的静态翻译。
+- **压测模型**：固定并发（`-c`）与固定到达率（`--rate`），默认启用协调遗漏修正并排除预热期。
+
+**暂不支持：**
+
+- 任意 JavaScript 脚本（`pre-request`、`post-response`、`tests` 或 visualization 中超出简单 `bru.setVar` / `bru.setEnvVar` 的逻辑）。
+- 非 HTTP 协议请求（`gRPC`、`WebSocket`、`GraphQL`）。
+- 单文件打包式 OpenCollection 导出（`bundled: true` / 内联 `items:`）以及旧版 Bruno `.bru` / `bruno.json` 集合。
+- OAuth 2.0 / AWS SigV4 认证流、分阶段阶梯加压（ramp-up）以及 CSV/外部测试数据源。
+
+压测前运行 `brunt check <集合或文件>`：标记为 `[VARS]` 的请求说明特性本身完全支持，只需补上 `--env <环境名>` 或 `--var KEY=VALUE`；标记为 `[FAIL]` 的请求则会列出不支持的具体位置和行号。
 
 ## 性能与精度基准
 

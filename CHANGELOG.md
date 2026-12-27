@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-27
+
 ### Fixed
 
 - Detect single-file bundled OpenCollection manifests (`bundled: true` or top-level inline `items:`) and fail pre-flight with an actionable `unsupported_format` diagnostic instead of reporting an empty green check.
@@ -45,5 +47,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Reproducible benchmark harness (`scripts/bench.sh`) and documented results against `oha` and `wrk` (`docs/benchmarks.md`).
   - Cross-platform CI (`ubuntu-latest`, `macos-latest`, `windows-latest`, MSRV 1.85), release workflow, and Homebrew formula template.
 
-[Unreleased]: https://github.com/clairebennett0822/brunt/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/clairebennett0822/brunt/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/clairebennett0822/brunt/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/clairebennett0822/brunt/releases/tag/v0.1.0

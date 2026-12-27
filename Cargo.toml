@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
@@ -21,13 +21,13 @@ keywords = ["http", "load-testing", "benchmark", "bruno", "cli"]
 categories = ["command-line-utilities", "development-tools::testing", "network-programming"]
 
 [workspace.dependencies]
-brunt-collection = { version = "0.1.0", path = "crates/brunt-collection" }
-brunt-plan = { version = "0.1.0", path = "crates/brunt-plan" }
-brunt-http = { version = "0.1.0", path = "crates/brunt-http" }
-brunt-engine = { version = "0.1.0", path = "crates/brunt-engine" }
-brunt-stats = { version = "0.1.0", path = "crates/brunt-stats" }
-brunt-report = { version = "0.1.0", path = "crates/brunt-report" }
-brunt-tui = { version = "0.1.0", path = "crates/brunt-tui" }
+brunt-collection = { version = "0.1.1", path = "crates/brunt-collection" }
+brunt-plan = { version = "0.1.1", path = "crates/brunt-plan" }
+brunt-http = { version = "0.1.1", path = "crates/brunt-http" }
+brunt-engine = { version = "0.1.1", path = "crates/brunt-engine" }
+brunt-stats = { version = "0.1.1", path = "crates/brunt-stats" }
+brunt-report = { version = "0.1.1", path = "crates/brunt-report" }
+brunt-tui = { version = "0.1.1", path = "crates/brunt-tui" }
 
 bytes = "1"
 clap = { version = "4", features = ["derive"] }

@@ -158,6 +158,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+Parts of `brunt` were built with AI coding assistance; all code, tests, and benchmarks are reviewed and verified in CI.
+
 ## License
 
 Dual-licensed under either of:

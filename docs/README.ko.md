@@ -142,6 +142,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+`brunt`의 일부는 AI 코딩 도구의 도움을 받아 개발되었으며, 모든 코드·테스트·벤치마크는 리뷰를 거쳐 CI에서 검증됩니다.
+
 ## 라이선스
 
 다음 두 라이선스 중 하나를 선택하여 사용할 수 있습니다:

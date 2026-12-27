@@ -2,7 +2,7 @@
 
 **English** | [简体中文](docs/README.zh-CN.md) | [日本語](docs/README.ja.md) | [한국어](docs/README.ko.md)
 
-**Load test your Bruno (OpenCollection YAML) collections right from the terminal — without changing a single line — and inspect or resend failing requests in place.**
+**Load test Bruno (OpenCollection YAML) HTTP requests from the terminal — with coordinated-omission-corrected latency, CI regression gates, and in-place failure debugging.**
 
 ![brunt live TUI dashboard, redacted failure inspector, and edit-and-resend workflow](docs/assets/demo.gif)
 
@@ -12,7 +12,7 @@ If your API requests already live in Git as [Bruno](https://www.usebruno.com/) (
 
 `brunt` solves debugging and load testing with one Rust binary and one shared HTTP/1.1 & HTTP/2 (`hyper` + `rustls`) transport:
 
-- **Zero-migration load testing** — Run single OpenCollection YAML requests, whole directories, `curl` commands, direct URLs, or multi-step `brunt.yml` scenarios (per-VU `setup` excluded from stats, folder/collection auth inheritance, declarative `runtime.actions` & `assertions`, and static `bru.setVar` lowering).
+- **Reuse existing HTTP requests** — Run a single OpenCollection YAML request, a directory collection, a `curl` command, a direct URL, or a multi-step `brunt.yml` scenario (per-VU `setup` excluded from stats, folder/collection auth inheritance, declarative `runtime.actions` & `assertions`, and static `bru.setVar` lowering). Run `brunt check` first to see which requests are ready, which only need local variables, and which use unsupported features.
 - **Trustworthy latency numbers** — Fixed-concurrency (`-c`) and fixed-arrival-rate (`--rate`) load models with **coordinated omission correction enabled by default**, `HdrHistogram` percentiles, per-VU cookie/variable isolation, warmup exclusion, and client-bottleneck warnings.
 - **In-place failure debugging** — Live `ratatui` terminal dashboard with throughput, latency distribution, and `--fail-if` results, where `[Enter]` inspects redacted failing request/response samples grouped by reason, `[e]` opens the YAML in `$EDITOR` and resends the full scenario step immediately, and `[+/-]` adjusts virtual users on the fly.
 - **CI-ready regression gates** — Auto-disables TUI when piped or in CI, exports structured JSON reports (`--json` or `-o report.json`), diffs against baselines (`brunt compare`), and evaluates `--fail-if` thresholds with deterministic exit codes (`0` pass, `1` threshold failed, `2` usage/setup error).
@@ -43,13 +43,16 @@ node examples/shop/server.mjs
 Then, in a second terminal:
 
 ```bash
-# Pre-flight check the example scenario (never silently skips unsupported scripts)
-brunt check examples/shop --scenario checkout
-
-# Send a single request with full request/response details and phase timings
+# Start with a single OpenCollection YAML request
+brunt check examples/shop/auth/login.yml --env local
 brunt send examples/shop/auth/login.yml --env local
+brunt load examples/shop/auth/login.yml --env local -c 10 -d 5s
 
-# Load test the example's multi-step scenario
+# Supply missing local or secret variables via --var
+brunt check examples/shop/orders/list.yml --env local --var token=demo-token
+
+# Pre-flight check and load test a multi-step scenario (never silently skips unsupported scripts)
+brunt check examples/shop --scenario checkout
 brunt load examples/shop --scenario checkout
 
 # Load test directly from a curl command against the demo server
@@ -88,6 +91,26 @@ In an interactive terminal, `brunt load` launches a live dashboard automatically
 - `e` — Open the failing request YAML in `$VISUAL`/`$EDITOR` and resend immediately
 - `+` / `-` — Adjust active virtual users while running
 - `q` / `Ctrl-C` — Stop early and print the final summary report
+
+## Supported Subset
+
+`brunt` targets the declarative HTTP subset of Bruno's directory-based OpenCollection YAML format, and fails fast with exact file paths and line numbers rather than silently skipping unsupported features.
+
+**Supported:**
+
+- **Inputs**: Directory-based OpenCollection YAML collections (`opencollection.yml`, `folder.yml`, per-request `.yml`, `environments/*.yml`), single request `.yml` files, `curl` commands, direct HTTP/HTTPS URLs, and optional `brunt.yml` scenarios.
+- **HTTP & Auth**: HTTP/1.1 & HTTP/2, path/query params, JSON/text/XML/SPARQL/form-urlencoded/multipart bodies, and `none` / `bearer` / `basic` / `apikey` auth with collection/folder inheritance.
+- **Variables & Runtime**: `{{var}}` and `{{process.env.NAME}}` templates, built-in dynamic placeholders (`{{$guid}}`, `{{$timestamp}}`, `{{$randomInt}}`, etc.), declarative `runtime.actions` (`set-variable`) & `runtime.assertions`, and static lowering for simple `bru.setVar` / `bru.setEnvVar` assignments.
+- **Load Models**: Fixed concurrency (`-c`) and fixed arrival rate (`--rate`) with coordinated omission correction and warmup exclusion.
+
+**Not supported yet:**
+
+- Arbitrary JavaScript in `pre-request`, `post-response`, `tests`, or visualization scripts (beyond simple `bru.setVar` / `bru.setEnvVar`).
+- Non-HTTP request types (`gRPC`, `WebSocket`, `GraphQL`).
+- Single-file bundled OpenCollection exports (`bundled: true` / inline `items:`) and legacy Bruno `.bru` / `bruno.json` collections.
+- OAuth 2.0 / AWS SigV4 auth flows, staged ramp-up schedules, and CSV/external test-data feeds.
+
+Run `brunt check <collection-or-file>` before load testing: requests marked `[VARS]` use only supported features and simply need `--env <name>` or `--var KEY=VALUE`, while `[FAIL]` points to unsupported features with exact file and line numbers.
 
 ## Benchmarks & Accuracy
 

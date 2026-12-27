@@ -396,6 +396,14 @@ pub struct InvalidFile {
     pub message: String,
 }
 
+/// Metadata recorded when `opencollection.yml` uses the single-file bundled layout
+/// (`bundled: true` or top-level inline `items:`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundledManifest {
+    pub path: PathBuf,
+    pub line: Option<usize>,
+}
+
 /// Entry inside a collection or folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CollectionItem {
@@ -437,6 +445,8 @@ pub struct Collection {
     pub warnings: Vec<ParseWarning>,
     /// Files inside the collection that failed to parse as valid OpenCollection YAML.
     pub invalid_files: Vec<InvalidFile>,
+    /// Non-`None` when `opencollection.yml` uses the single-file bundled layout.
+    pub bundled_manifest: Option<BundledManifest>,
 }
 
 impl Collection {

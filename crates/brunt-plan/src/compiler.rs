@@ -331,6 +331,12 @@ pub fn check_collection(collection: &Collection, options: &PlanOptions) -> Check
     let mut report = CheckReport::default();
     push_parse_warnings(&collection.warnings, &mut report.global_diagnostics);
 
+    if let Some(bundled) = &collection.bundled_manifest {
+        report
+            .global_diagnostics
+            .push(bundled_manifest_diagnostic(bundled));
+    }
+
     let env = match resolve_environment_from_map(
         &collection.environments,
         options.env_name.as_deref(),
@@ -387,6 +393,12 @@ pub fn check_collection(collection: &Collection, options: &PlanOptions) -> Check
         let mut base_vars = build_base_vars(env, options);
         let (_, check) = compile_and_check_step(request, &mut base_vars, &mut produced, true);
         report.requests.push(check);
+    }
+
+    if report.requests.is_empty() && report.errors().is_empty() {
+        report
+            .global_diagnostics
+            .push(empty_collection_diagnostic(&collection.root));
     }
 
     report
@@ -484,6 +496,9 @@ pub fn compile_collection(
     .map_err(|diag| PlanError::PreFlightFailed(vec![diag]))?;
 
     let mut errors = Vec::new();
+    if let Some(bundled) = &collection.bundled_manifest {
+        errors.push(bundled_manifest_diagnostic(bundled));
+    }
     for inv in collection.invalid_files() {
         errors.push(Diagnostic::error(
             DiagnosticKind::ParseError,
@@ -521,6 +536,10 @@ pub fn compile_collection(
         if let Some(step) = step {
             steps.push(step);
         }
+    }
+
+    if steps.is_empty() && errors.is_empty() {
+        errors.push(empty_collection_diagnostic(&collection.root));
     }
 
     if !errors.is_empty() {
@@ -572,6 +591,13 @@ fn compile_scenario_inner(
 ) -> (Option<ExecutionPlan>, CheckReport) {
     let mut report = CheckReport::default();
     push_parse_warnings(&collection.warnings, &mut report.global_diagnostics);
+
+    if let Some(bundled) = &collection.bundled_manifest {
+        report
+            .global_diagnostics
+            .push(bundled_manifest_diagnostic(bundled));
+        return (None, report);
+    }
 
     let brunt_yml = collection.root.join("brunt.yml");
     let Some(cfg) = collection.brunt_config.as_ref() else {
@@ -1028,10 +1054,17 @@ fn compile_and_check_step(
     }
 
     let has_errors = diagnostics.iter().any(|d| d.is_error());
-    let status = if has_errors {
-        RequestStatus::Unsupported
-    } else {
+    let status = if !has_errors {
         RequestStatus::Loadable
+    } else if diagnostics.iter().filter(|d| d.is_error()).all(|d| {
+        matches!(
+            d.kind,
+            DiagnosticKind::MissingVariable | DiagnosticKind::MissingSecretVariable
+        )
+    }) {
+        RequestStatus::MissingVariables
+    } else {
+        RequestStatus::Unsupported
     };
 
     let check = RequestCheck {
@@ -1110,7 +1143,7 @@ fn validate_var_ref(
         ));
     } else if var_name.starts_with('$') {
         diagnostics.push(Diagnostic::error(
-            DiagnosticKind::MissingVariable,
+            DiagnosticKind::UnsupportedDynamicVariable,
             file,
             line,
             format!("unsupported dynamic variable `{{{{{var_name}}}}}`"),
@@ -1156,14 +1189,34 @@ fn validate_chained_var(
         }
         if !vars.contains(&nested) {
             let line = explicit_line.or_else(|| find_placeholder_line(file, var_name));
-            diagnostics.push(Diagnostic::error(
-                DiagnosticKind::MissingVariable,
-                file,
-                line,
-                format!(
-                    "missing variable `{{{{{nested}}}}}` referenced by variable `{{{{{var_name}}}}}`"
-                ),
-            ));
+            if vars.is_unset_secret(&nested) {
+                diagnostics.push(Diagnostic::error(
+                    DiagnosticKind::MissingSecretVariable,
+                    file,
+                    line,
+                    format!(
+                        "missing secret variable `{{{{{nested}}}}}` referenced by variable `{{{{{var_name}}}}}`"
+                    ),
+                ));
+            } else if nested.starts_with('$') {
+                diagnostics.push(Diagnostic::error(
+                    DiagnosticKind::UnsupportedDynamicVariable,
+                    file,
+                    line,
+                    format!(
+                        "unsupported dynamic variable `{{{{{nested}}}}}` referenced by variable `{{{{{var_name}}}}}`"
+                    ),
+                ));
+            } else {
+                diagnostics.push(Diagnostic::error(
+                    DiagnosticKind::MissingVariable,
+                    file,
+                    line,
+                    format!(
+                        "missing variable `{{{{{nested}}}}}` referenced by variable `{{{{{var_name}}}}}`"
+                    ),
+                ));
+            }
             continue;
         }
         stack.push(nested.clone());
@@ -1234,6 +1287,24 @@ fn push_parse_warnings(warnings: &[brunt_collection::ParseWarning], out: &mut Ve
             w.message.clone(),
         ));
     }
+}
+
+fn bundled_manifest_diagnostic(bundled: &brunt_collection::BundledManifest) -> Diagnostic {
+    Diagnostic::error(
+        DiagnosticKind::UnsupportedFormat,
+        Some(&bundled.path),
+        bundled.line,
+        "bundled OpenCollection format (`bundled: true` / inline `items:`) is not supported; export or open the collection as a directory of individual request YAML files",
+    )
+}
+
+fn empty_collection_diagnostic(root: &Path) -> Diagnostic {
+    Diagnostic::error(
+        DiagnosticKind::EmptyCollection,
+        Some(root),
+        None,
+        "no OpenCollection request files found in collection",
+    )
 }
 
 // ---------------------------------------------------------------------------

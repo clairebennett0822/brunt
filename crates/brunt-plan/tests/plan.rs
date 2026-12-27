@@ -15,7 +15,7 @@ use brunt_collection::{
 use brunt_http::{Client, ClientConfig, Method, StatusCode, header};
 use brunt_plan::{
     DiagnosticKind, PlanError, PlanOptions, RequestStatus, check_collection, check_loaded_request,
-    check_request, compile_loaded_request, compile_request, compile_scenario,
+    check_request, compile_collection, compile_loaded_request, compile_request, compile_scenario,
 };
 use wiremock::matchers::{body_string, header as header_matcher, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -1272,7 +1272,7 @@ http:
     assert_eq!(bad_check.status, RequestStatus::Unsupported);
     assert_eq!(
         bad_check.diagnostics[0].kind,
-        DiagnosticKind::MissingVariable
+        DiagnosticKind::UnsupportedDynamicVariable
     );
     assert!(
         bad_check.diagnostics[0]
@@ -1337,4 +1337,107 @@ fn check_collection_surfaces_per_file_parse_errors_without_hiding_valid_requests
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_and_compile_reject_bundled_and_empty_collections_and_separate_missing_vars() {
+    let bundled_dir = FixtureDir::new("bundled-check");
+    bundled_dir.write(
+        "opencollection.yml",
+        r#"opencollection: 1.0.0
+info:
+  name: Bundled API
+items:
+  - info:
+      name: Login
+      type: http
+    http:
+      method: POST
+      url: https://api.example.com/login
+"#,
+    );
+    let bundled_col = load_collection(bundled_dir.path()).unwrap();
+    let bundled_report = check_collection(&bundled_col, &PlanOptions::default());
+    assert!(!bundled_report.is_ok());
+    assert_eq!(bundled_report.requests.len(), 0);
+    assert!(bundled_report.global_diagnostics.iter().any(|d| {
+        d.kind == DiagnosticKind::UnsupportedFormat
+            && d.line == Some(4)
+            && d.file.ends_with("opencollection.yml")
+    }));
+    let bundled_err = compile_collection(&bundled_col, &PlanOptions::default()).unwrap_err();
+    assert!(
+        bundled_err
+            .diagnostics()
+            .iter()
+            .any(|d| d.kind == DiagnosticKind::UnsupportedFormat)
+    );
+
+    // Empty unbundled collection must also fail instead of reporting ok.
+    let empty_dir = FixtureDir::new("empty-check");
+    empty_dir.write(
+        "opencollection.yml",
+        "opencollection: 1.0.0\ninfo:\n  name: Empty\nbundled: false\n",
+    );
+    let empty_col = load_collection(empty_dir.path()).unwrap();
+    let empty_report = check_collection(&empty_col, &PlanOptions::default());
+    assert!(!empty_report.is_ok());
+    assert!(
+        empty_report
+            .global_diagnostics
+            .iter()
+            .any(|d| d.kind == DiagnosticKind::EmptyCollection)
+    );
+    let empty_err = compile_collection(&empty_col, &PlanOptions::default()).unwrap_err();
+    assert!(
+        empty_err
+            .diagnostics()
+            .iter()
+            .any(|d| d.kind == DiagnosticKind::EmptyCollection)
+    );
+
+    // Requests blocked only by missing local/secret variables are classified separately
+    // from requests blocked by unsupported features.
+    let mixed_dir = FixtureDir::new("missing-vars-split");
+    mixed_dir.write(
+        "opencollection.yml",
+        "opencollection: 1.0.0\ninfo:\n  name: Mixed\nbundled: false\n",
+    );
+    mixed_dir.write(
+        "environments/local.yml",
+        "name: local\nvariables:\n  - name: baseUrl\n    value: http://127.0.0.1:8080\n  - name: apiToken\n    secret: true\n",
+    );
+    mixed_dir.write(
+        "ready.yml",
+        "info:\n  name: Ready\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: http://127.0.0.1:8080/health\n",
+    );
+    mixed_dir.write(
+        "needs-vars.yml",
+        "info:\n  name: Needs Vars\n  type: http\n  seq: 2\nhttp:\n  method: GET\n  url: \"{{baseUrl}}/orders\"\n  auth:\n    type: bearer\n    token: \"{{apiToken}}\"\n",
+    );
+    mixed_dir.write(
+        "unsupported-with-vars.yml",
+        "info:\n  name: Script And Vars\n  type: http\n  seq: 3\nhttp:\n  method: GET\n  url: \"{{baseUrl}}/orders\"\nruntime:\n  scripts:\n    - type: tests\n      code: test('ok', () => expect(res.status).to.equal(200));\n",
+    );
+
+    let mixed_col = load_collection(mixed_dir.path()).unwrap();
+    let mixed_report = check_collection(&mixed_col, &PlanOptions::default().with_env("local"));
+    assert!(!mixed_report.is_ok());
+    assert_eq!(mixed_report.loadable_count(), 1);
+    assert_eq!(mixed_report.missing_variables_count(), 1);
+    assert_eq!(mixed_report.unsupported_count(), 1);
+
+    let needs_vars = mixed_report
+        .requests
+        .iter()
+        .find(|r| r.name == "Needs Vars")
+        .unwrap();
+    assert_eq!(needs_vars.status, RequestStatus::MissingVariables);
+
+    let script_and_vars = mixed_report
+        .requests
+        .iter()
+        .find(|r| r.name == "Script And Vars")
+        .unwrap();
+    assert_eq!(script_and_vars.status, RequestStatus::Unsupported);
 }

@@ -231,7 +231,8 @@ fn check_subcommand_reports_collection_diagnostics_and_json() {
     assert!(stdout.contains("folder.yml:10"), "{stdout}");
     assert!(stdout.contains("Summary:"), "{stdout}");
 
-    // JSON mode produces structured summary + per-request diagnostics.
+    // JSON mode produces structured summary + per-request diagnostics, separating
+    // requests that only need local variables from unsupported requests.
     let json_out = Command::new(bin)
         .args(["check", "--json"])
         .arg(fixture.path())
@@ -242,8 +243,35 @@ fn check_subcommand_reports_collection_diagnostics_and_json() {
     let parsed: serde_json::Value =
         serde_json::from_slice(&json_out.stdout).expect("valid JSON check output");
     assert_eq!(parsed["ok"], false);
+    assert_eq!(parsed["summary"]["missing_variables"], 1);
     assert!(parsed["summary"]["unsupported"].as_u64().unwrap() > 0);
+    assert_eq!(
+        parsed["available_environments"],
+        serde_json::json!(["Staging"])
+    );
     assert!(parsed["requests"].is_array());
+    assert!(
+        parsed["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| { r["name"] == "Login" && r["status"] == "missing_variables" })
+    );
+
+    // Text mode distinguishes `[VARS]` from `[FAIL]` and hints at available `--env` values.
+    let no_env_out = Command::new(bin)
+        .arg("check")
+        .arg(fixture.path())
+        .output()
+        .unwrap();
+    assert_eq!(no_env_out.status.code(), Some(1));
+    let no_env_stdout = String::from_utf8(no_env_out.stdout).unwrap();
+    assert!(no_env_stdout.contains("[VARS] Login"), "{no_env_stdout}");
+    assert!(no_env_stdout.contains("1 missing vars"), "{no_env_stdout}");
+    assert!(
+        no_env_stdout.contains("Try `--env <name>` (available: Staging)"),
+        "{no_env_stdout}"
+    );
 
     // Single valid request file with required env + vars -> exit 0.
     let single = Command::new(bin)
@@ -289,6 +317,90 @@ fn check_subcommand_explains_legacy_bru_collections() {
     assert!(stderr.contains("OpenCollection YAML"), "{stderr}");
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_subcommand_rejects_bundled_and_empty_collections_without_reporting_100_percent() {
+    let bin = env!("CARGO_BIN_EXE_brunt");
+
+    // 1. Bundled `opencollection.yml` with inline `items:` -> exit 1, 0.0%, `unsupported_format`.
+    let bundled = FixtureDir::new("bundled-cli");
+    bundled.write(
+        "opencollection.yml",
+        r#"opencollection: 1.0.0
+info:
+  name: Bundled Demo
+items:
+  - info:
+      name: Login
+      type: http
+    http:
+      method: POST
+      url: https://api.example.com/login
+"#,
+    );
+
+    let bundled_json = Command::new(bin)
+        .args(["check", "--json"])
+        .arg(bundled.path())
+        .output()
+        .unwrap();
+    assert_eq!(bundled_json.status.code(), Some(1));
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&bundled_json.stdout).expect("valid JSON");
+    assert_eq!(parsed["ok"], false);
+    assert_eq!(parsed["summary"]["total"], 0);
+    assert_eq!(parsed["summary"]["loadable"], 0);
+    assert_eq!(parsed["summary"]["loadable_pct"], 0.0);
+    assert_eq!(parsed["summary"]["errors"], 1);
+    assert_eq!(parsed["summary"]["warnings"], 0);
+    assert_eq!(
+        parsed["global_diagnostics"][0]["kind"],
+        "unsupported_format"
+    );
+    assert_eq!(parsed["global_diagnostics"][0]["line"], 4);
+
+    let bundled_text = Command::new(bin)
+        .arg("check")
+        .arg(bundled.path())
+        .output()
+        .unwrap();
+    assert_eq!(bundled_text.status.code(), Some(1));
+    let stdout = String::from_utf8(bundled_text.stdout).unwrap();
+    assert!(stdout.contains("0/0 loadable (0.0%)"), "{stdout}");
+    assert!(stdout.contains("bundled OpenCollection format"), "{stdout}");
+
+    // Passing the bundled `opencollection.yml` file directly also explains the unsupported format.
+    let bundled_file = Command::new(bin)
+        .arg("check")
+        .arg(bundled.path().join("opencollection.yml"))
+        .output()
+        .unwrap();
+    assert_eq!(bundled_file.status.code(), Some(2));
+    let stderr = String::from_utf8(bundled_file.stderr).unwrap();
+    assert!(stderr.contains("bundled OpenCollection format"), "{stderr}");
+
+    // 2. Empty unbundled collection directory -> exit 1, 0.0%, `empty_collection`.
+    let empty = FixtureDir::new("empty-cli");
+    empty.write(
+        "opencollection.yml",
+        "opencollection: 1.0.0\ninfo:\n  name: Empty\nbundled: false\n",
+    );
+    let empty_json = Command::new(bin)
+        .args(["check", "--json"])
+        .arg(empty.path())
+        .output()
+        .unwrap();
+    assert_eq!(empty_json.status.code(), Some(1));
+    let empty_parsed: serde_json::Value =
+        serde_json::from_slice(&empty_json.stdout).expect("valid JSON");
+    assert_eq!(empty_parsed["ok"], false);
+    assert_eq!(empty_parsed["summary"]["total"], 0);
+    assert_eq!(empty_parsed["summary"]["loadable_pct"], 0.0);
+    assert_eq!(
+        empty_parsed["global_diagnostics"][0]["kind"],
+        "empty_collection"
+    );
 }
 
 #[tokio::test]

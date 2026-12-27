@@ -928,3 +928,70 @@ settings:
             .any(|inv| { inv.path.ends_with("BrokenEnv.yml") && inv.line.is_some() })
     );
 }
+
+#[test]
+fn detects_bundled_opencollection_manifests_with_inline_items_or_flag() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "brunt_collection_bundled_{}_{}",
+        std::process::id(),
+        unique
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Case 1: Inline `items:` without explicit `bundled: true`.
+    let manifest_path = dir.join("opencollection.yml");
+    std::fs::write(
+        &manifest_path,
+        r#"opencollection: 1.0.0
+info:
+  name: Bundled Demo
+items:
+  - info:
+      name: Login
+      type: http
+    http:
+      method: POST
+      url: https://api.example.com/login
+"#,
+    )
+    .unwrap();
+
+    let col = load_collection(&dir).expect("bundled root should load with metadata");
+    let bundled = col
+        .bundled_manifest
+        .as_ref()
+        .expect("bundled manifest should be detected");
+    assert_eq!(bundled.path, manifest_path);
+    assert_eq!(bundled.line, Some(4));
+    assert!(
+        !col.warnings
+            .iter()
+            .any(|w| w.field.as_deref() == Some("items")),
+        "items should not be reported as an unknown field warning: {:?}",
+        col.warnings
+    );
+
+    // Passing the bundled file directly to `load_request_file` gives an actionable error.
+    let single_err = load_request_file(&manifest_path).unwrap_err();
+    let msg = single_err.to_string();
+    assert!(msg.contains("bundled OpenCollection format"), "{msg}");
+
+    // Case 2: Explicit `bundled: true` without `items:`.
+    std::fs::write(
+        &manifest_path,
+        "opencollection: 1.0.0\ninfo:\n  name: Flag Only\nbundled: true\n",
+    )
+    .unwrap();
+    let flag_col = load_collection(&dir).expect("flag-only bundled root should load");
+    let flag_bundled = flag_col
+        .bundled_manifest
+        .as_ref()
+        .expect("bundled: true should be detected");
+    assert_eq!(flag_bundled.line, Some(4));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
